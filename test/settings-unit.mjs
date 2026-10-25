@@ -477,12 +477,23 @@ check('GET 的 links 第一条就是账号入口（没有额外的 account 字�
   brief({ account: readBody.account, links: readBody.links?.map((link) => link.id) }))
 /**
  * ★ v0.6.8：载荷里必须带 `pluginVersion`，且等于 package.json 的版本。
- * 它是"宿主里正加载的那份代码"的版本——页面看不到新分组时，用户先看它就知道要不要重载。
+ * 它是"磁盘上那份代码"的版本——页面看不到新分组时，用户先看它就知道要不要重载。
+ * ★ v0.6.9：这个值必须**每次现读**。宿主的插件热重载复用 Node 的 ESM 模块缓存，
+ *   把版本缓存在模块加载时，会让面板永远报宿主启动那一刻的版本（真机实测 0.6.9 报成 0.6.8，
+ *   前端还会误报「前端落后，请刷新页面」）。
  */
 const pkgVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 check('★面板载荷带 pluginVersion（= package.json 的版本，用来判断宿主有没有重载）',
   typeof readBody.pluginVersion === 'string' && readBody.pluginVersion === pkgVersion,
   brief({ pluginVersion: readBody.pluginVersion }))
+check('★pluginVersion 是每次现读的（不是模块加载时的缓存值）',
+  (() => {
+    const source = readFileSync(new URL('../lib/settings-routes.js', import.meta.url), 'utf8')
+    // 旧写法：模块级 const 缓存一次；新写法：函数内读取，面板每次调它。
+    return /function readPluginVersion\(\)/.test(source) && /pluginVersion: readPluginVersion\(\)/.test(source)
+      && !/const PLUGIN_VERSION = \(/.test(source)
+  })(),
+  'settings-routes.js 里版本读取方式')
 /**
  * ★ 前端 bundle 里那份 `CLIENT_VERSION` 必须与 package.json 一致：
  * 它是"页面攥着的前端是哪一版"的判据——不同步的话，横幅要么永远误报、要么永远不报。

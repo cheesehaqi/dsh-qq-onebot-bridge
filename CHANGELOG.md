@@ -1,5 +1,77 @@
 # 更新日志 / Changelog
 ## v0.6 系列 —— 轻量化设计 / Lightweight
+### v0.6.9（2026-10-25）— 扩展接缝 / Extension seams
+
+给**同宿主里的其它插件**留两个受控入口：一个是"以桥的身份发消息"的出口，一个是"只看不改"的事件。
+这两条来自 issue #4 里提的三个扩展点；评估后只做前两个，第三个（工具 provider）暂不做，理由见下。
+
+#### 新增：实例出口 `ctx.qqBridge`
+
+```js
+ctx.qqBridge.sendText('g:123456', '你好')        // → { ok, reason, chatKey }
+ctx.qqBridge.sendImage('u:1001', '/abs/pic.png', '配文')
+ctx.qqBridge.sendFile('u:1001', '/abs/doc.pdf', '说明.pdf')
+ctx.qqBridge.sendVoice('u:1001', '要读的文本')
+ctx.qqBridge.sessions()   // [{ chatKey, sessionId, turnActive }]
+ctx.qqBridge.agents()     // [{ sessionId }]
+ctx.qqBridge.config()     // 配置快照（密钥类键已抹掉）
+ctx.qqBridge.on('inbound' | 'outbound', handler)   // 返回取消订阅函数
+ctx.qqBridge.version      // 1（出口自身的契约版本）
+```
+
+- **发送复用原有护栏**，不另开旁路：文本走 `#replyTo`（出站限流 / 注入抑制 / 分段 / 合并转发），
+  图片走 `#sendImageTo`（`resolveSendPath` + 超大图压缩），文件走 `#sendFileTo`（ActionGate 配额），
+  语音走 `#sendVoiceTo`（TTS 可用性检查）。被限流时回 `{ ok: false, reason: '被出站闸门拦下…' }`。
+- **只读快照**：`sessions()/agents()/config()` 每次都返回新对象/新数组（改返回值影响不到桥）；
+  `config()` 按名字抹掉 `token|apiKey|secret|password|cookie` 这几类键。
+- **永不抛**：一律 `{ ok, reason }`；非法 `chatKey` 会直接告诉你格式（`g:群号` / `u:QQ号`）。
+- **出口自己按入站口径查目标**（`#extensionTargetAllowed`）：`#replyTo` 只管"发得出去"（限流/注入抑制），
+  **不检查目标**——那是入站门禁的职责。所以出口单独补了一道：`allowAllChats` 打开则不查，否则
+  私聊目标必须在 `allowUsers`、群目标必须在 `allowGroups`，否则回
+  `{ ok: false, reason: '目标群 8888 不在 allowGroups 白名单（出口不允许往名单外的群发话）' }`。
+  没有这一道，第三方可以绕过白名单**主动**去打扰名单外的人/群——风控打的是机器人自己的账号。
+- **出口的每次发送都进 trace**（`module: extension` / `stage: extension`）：成功记「经扩展出口发送文本（N 字）」，
+  被目标名单拦下记 warn，发送失败记原因。本项目的招牌是"无静默分支"，出口不能是例外。
+- 挂载是**尽力而为**：依次试 `ctx.set(name, value)` → `ctx.provide(name)` + 赋值 → 模块级注册表；
+  三种都不成只记一条 info（`getExtensionApi()` 与事件仍然可用），**绝不影响 QQ 桥本身**。
+
+#### 新增：只读事件 `qqbridge:inbound` / `qqbridge:outbound`
+
+```js
+ctx.on('qqbridge:inbound', ({ chatKey, messageType, userId, groupId, messageId, text, atMe, injected, replayed, at }) => {})
+ctx.on('qqbridge:outbound', ({ chatKey, kind: 'text'|'image'|'file'|'voice', text, file, bytes, mode, traceId, at }) => {})
+```
+
+- **位置刻意选在白名单 / 静默 / 去重之后、命令与模型之前**：第三方看到的就是已经过门禁的那一份，
+  **不可能靠监听绕过白名单**；文本是归一化后的 `text`（@ 名字已剥、表情已展开）。
+- 出站事件**只在真的发出去之后**派发（被限流/注入抑制的不发），kind 区分文本/图片/文件/语音。
+- **只能观察，不能改写、不能拦截**。
+- 监听器同步抛错或异步 reject 只记一条 debug，**不影响消息处理**。
+
+#### 评估后**不做**的两条（写在这里免得下次再讨论）
+
+- **工具 provider 链**（第三方往每个会话注册工具/提示段）：提示段是**每条消息**都进模型的成本，
+  且工具名与过滤规则一旦公开就是契约；等真有第二个使用者、且出口不够用时再谈。
+- **可改写/可拦截的事件**：出站可改写 = 给第三方开一条"替机器人说话"的旁路（风控打的是**账号**），
+  可拦截 = 消息被静默吞掉、排障地狱。只读观察 + 用出口自己发，能覆盖同样的审计/分段需求。
+
+#### 单测
+
+新增 `test/extension-unit.mjs`（19 条）：出口形状与身份稳定、入站事件带 `chatKey`/归一化文本、
+白名单外不发事件（监听≠绕门禁）、出站事件与 `ctx.emit` 双通道、非法 `chatKey` 不抛、
+**发送走原有出站限流**、监听器抛错不影响发送、快照是副本、密钥被抹掉、三种挂载机制 + 兜底注册表。
+
+真机验证（宿主 v0.6.9 热重载后，`qq-trace.jsonl`）：`扩展出口已挂载：ctx.qqBridge（via ctx.provide）`
+—— 这个 DSH 版本的 cordis 走的是 `provide + 赋值` 那条路，`ctx.set` 不存在。
+
+#### 顺带修掉：面板的版本号永远停在宿主启动那一刻
+
+`pluginVersion` 原来在**模块加载时**读一次 `package.json` 并缓存成常量，而宿主的插件热重载会
+**复用 Node 的 ESM 模块缓存**（同一 URL 不重新求值）⇒ 磁盘上已经 0.6.9、面板却一直报 0.6.8，
+前端拿它跟 `CLIENT_VERSION` 比，还会**误报**「前端落后，请刷新页面」。
+现在改成每次面板加载现读（`readPluginVersion()`），真机复验：重载后立刻变 0.6.9。
+`settings-unit` 加了两条断言（值等于 package.json + **代码里不许再出现模块级常量缓存**）。
+
 ### v0.6.8（2026-10-20）— 白名单与面板反馈 / Allowlists and panel feedback
 
 这一版给面板补上"**谁能让它开口**"和"**到底有没有连上**"两件事：
