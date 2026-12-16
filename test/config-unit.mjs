@@ -44,6 +44,12 @@ check('统计默认关、只读群信息默认开', defaults.statsEnabled === fa
 check('MC 状态默认开', defaults.mcStatusEnabled === true && defaults.mcStatusTimeoutMs === 5000)
 check('重复提醒默认开', defaults.recurringReminderEnabled === true)
 check('日报默认关且默认 22:00', defaults.dailyReportEnabled === false && defaults.dailyReportTime === '22:00' && Array.isArray(defaults.dailyReportChats))
+check('长期记忆默认开且默认上限正确',
+  defaults.longTermMemoryEnabled === true
+  && defaults.longTermMemoryMaxEntries === 100
+  && defaults.longTermMemoryInjectCount === 12
+  && defaults.longTermMemoryInjectChars === 1200
+  && defaults.longTermMemoryDir === '')
 
 // 真实 boot：默认配置 + 最小可用覆盖
 const dir = mkdtempSync(join(tmpdir(), 'qq-config-test-'))

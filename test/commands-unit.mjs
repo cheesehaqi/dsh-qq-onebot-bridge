@@ -554,6 +554,37 @@ async function boot({ resumeMode = 'fail' } = {}) {
   }
 }
 
+// ===== 长期记忆：结构化事实/生日，不靠 30 条滚动窗口 =====
+{
+  const h = await boot()
+  const { send, bridge, sessions } = h
+  const saved = await send('/记住 我的生日是10月12日')
+  check('长期记忆：/记住 能保存生日', saved.includes('记住了') && saved.includes('生日') && saved.includes('10月12日'), saved.trim())
+  const listed = await send('/记忆')
+  check('长期记忆：/记忆 能列出刚记住的生日', listed.includes('长期记忆') && listed.includes('10月12日'), listed.replace(/\n/g, ' | ').slice(0, 120))
+
+  // 先建会话，检查长记忆系统提示段 + 工具；再直接调工具保存偏好
+  await send('这条只用来建会话')
+  const session = [...sessions.values()][0]
+  check('长期记忆：新会话注入了长期记忆段', session.sections.some((section) => section.name === 'qq-longterm-memory' && section.text.includes('10月12日')))
+  const rememberTool = session.tools.find((tool) => tool.name === 'qq_remember')
+  const listTool = session.tools.find((tool) => tool.name === 'qq_memory_list')
+  check('长期记忆：会话注册了 qq_remember / qq_memory_list 工具', Boolean(rememberTool && listTool))
+  await send('/new')
+  const afterNew = await send('/记忆')
+  check('长期记忆：/new 不清长期记忆（只清短期会话/滚动窗口）', afterNew.includes('10月12日'), afterNew.replace(/\n/g, ' | ').slice(0, 120))
+  const toolSaved = await rememberTool.execute({ text: '喜欢蓝色', kind: 'preference' })
+  check('长期记忆：qq_remember 工具能保存偏好', toolSaved.saved === true && toolSaved.detail.includes('喜欢蓝色'), JSON.stringify(toolSaved))
+  const toolListed = await listTool.execute({})
+  check('长期记忆：qq_memory_list 能列出偏好', toolListed.count >= 2 && toolListed.detail.includes('喜欢蓝色'), JSON.stringify(toolListed))
+
+  const forgot = await send('/忘记 生日')
+  check('长期记忆：/忘记 能删除生日', forgot.includes('已忘记') && !(await send('/记忆')).includes('10月12日'), forgot.trim())
+  const cleared = await send('/清空记忆')
+  check('长期记忆：/清空记忆 移入 qq-trash', cleared.includes('已清空') && readdirSync(join(baseDir, 'qq-trash')).length > 0, cleared.trim())
+  bridge.stop()
+}
+
 rmSync(baseDir, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

@@ -41,3 +41,24 @@ v0.5 做两件事：把**已经封装好、却从没接上线**的能力接通�
 - 控制台新增「群资产 · 历史检索」卡片：看归档体积与时间范围、直接检索（与群内 `/找` 复用同一套解析）
 
 新增配置（括号内为默认值）：`forwardExpandEnabled`(true) `forwardMaxNodes`(50) `forwardMaxChars`(4000) `memberQueryEnabled`(true) `memberListLimit`(20) `friendListEnabled`(false) `historyQueryEnabled`(true) `historyQueryLimit`(20) `reactToolEnabled`(true) `leaveGroupEnabled`(false) `ocrEnabled`(true) `ocrMaxImages`(3) `groupFileEnabled`(true) `groupFileDownloadEnabled`(true) `groupFileListLimit`(20) `groupFileMaxBytes`(50 MiB) `albumEnabled`(true) `historyArchiveEnabled`(true) `historyArchiveDir`("") `historyArchiveKeepDays`(90) `historySearchEnabled`(true) `historySearchDays`(7) `historySearchLimit`(20)。
+
+### 结构化长期记忆（未发布 v0.9）
+
+普通 `qq-memory` 只是最近 30 条滚动窗口，超过就丢；生日、纪念日、长期偏好这类信息需要一条**可持久、可编辑、可解释**的通道。
+
+- 每条聊天独立文件：`cwd/qq-longterm-memory/<chatKey>.json`，按群/私聊隔离，不跨群共享；
+- 记录类型：`birthday` 生日、`anniversary` 纪念日、`preference` 偏好、`promise` 约定、`event` 一次性事件、`fact` 事实；
+- 日期：
+  - `2026-10-12` / `2026年10月12日`：一次性事件；
+  - `10-12` / `10月12日`：年度重复；生日、纪念日自动按年度处理；
+  - 相对日期（今天/明天/后天）在保存时折算成具体日期；
+- 会话初始化时只注入 Top N（默认 12 条、1200 字），生日/纪念日按临近程度优先，并显示「还有 N 天」；
+- 用户命令：
+  - `/记住 我的生日是10月12日`：保存；重复内容只更新，不重复堆；
+  - `/记忆`：查看本聊天长期记忆；
+  - `/忘记 生日`：普通成员只能删自己记的；群管理员可删全群；
+  - `/清空记忆`：群聊仅管理员；文件移入 `qq-trash/<日期>/`，不永久删除；
+- agent 工具：`qq_remember`（保存结构化事实/日期）、`qq_memory_list`（回看）；
+- `/new` 只清当前短期会话和 `qq-memory`，**不清长期记忆**；
+- 配置：`longTermMemoryEnabled`(true) `longTermMemoryMaxEntries`(100) `longTermMemoryInjectCount`(12) `longTermMemoryInjectChars`(1200) `longTermMemoryDir`("")；
+- 测试：`test/longterm-memory-unit.mjs` 覆盖日期解析、去重、上限淘汰、排序/字符预算、删除权限、损坏文件退化与磁盘往返。

@@ -1,5 +1,37 @@
 # 更新日志 / Changelog
-## v0.8 系列 —— 视频理解 / 聊天工具 / 群订阅
+## v0.8 系列 —— 结构化长期记忆 / DSH 0.3 兼容 / SnowCat 控制台
+### v0.8.10（2026-12-17）— 长期记忆 · DSH 0.3.0-rc.3 · SnowCat 控制台
+
+#### 结构化长期记忆
+- 新增 `lib/longterm-memory.js`：每会话 JSON 长期记忆，记录生日/纪念日/偏好/约定/一次性事件/事实；日期支持 `YYYY-MM-DD` 与 `MM-DD`，生日/纪念日按年重复；
+- 新配置：`longTermMemoryEnabled`（默认开）、`longTermMemoryMaxEntries`（100）、`longTermMemoryInjectCount`（12）、`longTermMemoryInjectChars`（1200）、`longTermMemoryDir`（空=`cwd/qq-longterm-memory`）；
+- 新命令：`/记住 …`、`/记忆`、`/忘记 …`、`/清空记忆`；群聊普通成员只能删自己记的条目，管理员可删全群；清空移入 `qq-trash`，不永久删除；
+- agent 新工具：`qq_remember`（保存结构化事实/日期）、`qq_memory_list`（回看长期记忆）；系统提示只注入 Top N（邻近生日/纪念日优先）并带「还有 N 天」；
+- `/new` 只清短期会话与 `qq-memory`，不清长期记忆；长期记忆按群/私聊隔离，不与 Mnemon 人设记忆混用；
+- 测试：`test/longterm-memory-unit.mjs`（日期/去重/排序/权限/磁盘往返），`test/commands-unit.mjs` 覆盖命令与工具。
+
+#### DSH 0.3.0-rc.3 兼容
+- 新增 `engines.dsh`：`^0.1.0-rc.6 || ^0.2.0-rc.2 || ^0.3.0-rc.3`（运行版本 0.3.0-rc.3 优先按 `engines.dsh` 判定）；
+- 六个 `@deepseek-ai/dsh-*` peer 范围追加 `^0.3.0-rc.3`，`dsh.supportedRuntimeLines` 增加 `0.3`；
+- 在 DSH 0.3.0-rc.3 桌面端验证：bundle 可加载、`/status` 与 `/记忆` 命令可达、agent 会话可创建并回发；升级指南核对过 agent 创建（`meta.cwd` 仍受支持）、system prompt 分节、工具注册与 WebServer 路由默认认证；
+
+#### SnowCat 控制台与重新登录
+- `qq-control.json` 新增 `protocolImpl: "snowcat"`，`napcatBat` 指向 SnowCat 的 `launcher.bat`；「QQ助手账号」仍由插件读取 WebUI token 后跳转，不把 token 放进面板载荷；
+- 「重新登录（扫码）」在 `protocolImpl=snowcat` 时改走同目录 `relogin.bat`：先调用 `stop-snowcat.ps1`（只停止 `6099` 的 SnowCat 进程树，绝不动普通 QQ），确认停干净后再走启动垫片，不再要求 NapCat 加载器 PID；独立控制台同步接入；
+- 修复扫码/启动时反复弹出的两个浏览器页：`im.qq.com` 是之前拿桌面浏览器打开手机 QQ 授权链接导致的，现在只展示二维码图片；`start-snowcat.ps1` 默认不再自动打开 WebUI（需要时传 `-Browser`），手动关闭消息框用 `-NoDialog`；
+- 修复 SnowCat 二维码不刷新：不再依赖 `qq-control.json` 里手工生成的静态 `napcatQr` 图片；`protocolImpl=snowcat` 时，DSH 面板和独立控制台的 `/api/qr` 都现场调用 SnowCat WebUI（token 登录 + `GetQQLoginQrcode`）取当前二维码，并用新增的 `qrcode-generator` 依赖现场编码成 GIF；点「刷新二维码」强制取新码；WebUI Credential 短缓存，避免连续刷新撞 `loginRate`；QQ 已登录时明确提示"无需扫码"；
+- `stop-snowcat.ps1` 停止失败（例如权限不足仍占着 6099）时返回非零并说明原因，`relogin.bat` 不再继续假装启动成功；普通 QQ 运行时启动守卫会拒绝并保留普通 QQ；
+
+#### 控制台 DSH 0.3 启动与 SnowCat 停止
+- 新增 `dshDesktopApp` 配置：DSH 0.3 的「启动宿主」直接拉起 `DeepSeek Harness.exe`，不再执行旧的 DSH 0.2.x `dshBin`；配置提醒和体检同步显示桌面端；
+- `protocolImpl=snowcat` 时「停止 NapCat/QQ」改走同目录 `stop.bat`，只结束占用 6099 的 SnowCat 进程树，不按 NapCat 加载器 PID，也不碰普通 QQ；
+- 控制台 `qq-control.json` 的 `cwd`/`logs` 对齐到插件实际 profile 目录，修复控制台读到旧 runtime（0.6.4）和旧 trace 的问题；
+- `control-unit` 184 → 187 条；WS/SSE、活宿主、体检、验收与全量单测均通过；
+
+#### 文档与隐私
+- 中英文 README 增加顶部目录与章节锚点，并按「开始使用 / 功能 / 运维 / 必读 / 其他」重新排列；合并重复的「安全注意」到「安全风险」；把「视频与密钥（v0.8.9）」移出 README，迁入 v0.8.9 更新记录的「视频与密钥」小节；
+- 旧 `qq-host-out.log` 中 12 个旧 DSH token 已打码为 `<已隐藏>`；仓库/未跟踪文件隐私扫描通过；README 整理与隐私修复同步完成；
+- 测试：**87 套 / 4932 断言 / 0 失败**，`tools/audit.mjs` 通过；控制台 live-stream 9/9、live-e2e 7/7；DSH 0.3.0-rc.3 真实 QQ `/status`、`/记忆`、agent 回发验证通过。
 ### v0.8.9（2026-11-14）— 视频理解 / 聊天工具 / 群订阅与报名
 #### 隐私与保留
 - **隐私/保留**：`videoApiKey` 只在 profile 配置中，控制台只报「已配置」，宿主日志/写接口响应打 `<已隐藏>`，诊断包不含 profile 配置；视频分析目录（`peek-*`）和 `qq-exports` 也纳入 `imageRetentionDays` 清理（移入 `qq-trash/`）；
@@ -16,6 +48,12 @@
 - 新增可配置视频后端 `videoProvider`：`local`（默认）、`command`、`qwen`（OpenAI 兼容视觉接口，发联系表）、`gemini`（Files API 原生视频）；配套 `videoApiBase/videoApiModel/videoApiKey/videoPrompt`，控制台视频栏可改，Key 只写不回显；「测试连接」只验证 Key/Base/Model（local/command 不发网络请求）；
 - 控制台新增独立「🎬 视频理解」栏：列出 `qq-videos/peek-*` 最近分析（区间/帧数/联系表/音轨/转写/目录），`GET /api/video`；同栏可改开关/时长/帧数/大小/视觉方式/分析器命令（`POST /api/video/config` → 宿主 `/qqai/video/config`）；每条分析可查看联系表/帧/转写，删除移入 `qq-trash/`；
 - 新增 `lib/video.js`、`test/video-unit.mjs`，`parseMessage` 支持 OneBot `video` 段；面板新增「视频理解」开关与数值。
+#### 视频与密钥
+- 视频理解默认 `videoProvider=local`：只在本机用 ffmpeg 抽帧，不上传；只有显式选择 `qwen` / `gemini` 才会调外部模型；
+- `qwen` 发送的是**联系表图片**；`gemini` 通过 Google Files API 上传**整段视频（含音轨）**，敏感视频不要选；
+- `videoApiKey` 只存在你的 DSH profile 配置（`cordis.patch.yml`，本机明文），控制台只显示「已配置」、不回显；宿主写配置的日志/响应里密钥打 `<已隐藏>`；诊断包只收集日志/环境/公开配置，不包含 profile 配置；
+- 视频/联系表/导出文件都按 `imageRetentionDays`（默认 14 天）在宿主启动时移入 `qq-trash/`，不永久删除；
+- `/导出` 的聊天文件只在私聊交付；群聊仅管理员，且不会上传到群文件。导出文件同样纳入上面的保留期清理。
 ### v0.8.8（2026-11-10）— 日志 / 命令面板 / 群活跃 + 语音页
 
 ### 群活跃看板

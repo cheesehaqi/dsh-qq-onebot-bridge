@@ -2,7 +2,17 @@
 
 A bidirectional QQ ↔ DeepSeek Harness bridge plugin (independent bundle). QQ messages drive DSH agent sessions directly, and agent replies are sent back to QQ automatically.
 
-Current version **v0.8.9** · [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [Changelog](CHANGELOG.md)
+Current version **v0.8.10** · [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [Changelog](CHANGELOG.md)
+
+## Contents
+
+- **Getting started**: [Architecture](#architecture) · [Install / uninstall](#install) · [DSH Settings panel](#settings) · [Configuration](#config) · [OneBot setup](#onebot)
+- **Features**: [Speech-to-text](#stt) · [Video understanding](#video) · [Session grouping](#sessions) · [Face system](#faces) · [Extension seams](#extensions) · [Persona & memory](#memory)
+- **Operations**: [Commands & debugging](#commands) · [Standalone console](#console) · [Tests](#tests) · [Privacy and redaction](#privacy)
+- **Must read**: [Risks & compliance](#safety)
+- **More**: [More docs](#docs) · [Changelog](#changelog)
+
+<a id="architecture"></a>
 
 ## Architecture
 
@@ -15,6 +25,8 @@ QQ client ←→ OneBot implementation (NapCat / LLOneBot / OpenShamrock / Lagra
                 ▼
       DSH agent sessions (one per group / per private user)
 ```
+
+<a id="install"></a>
 
 ## Install / uninstall
 
@@ -40,7 +52,7 @@ Restart `dsh web` after install/uninstall.
 
 ### Official desktop client (DSH Desktop)
 
-The official desktop client (the Electron `DeepSeek Harness.exe`) boots the `~/.dsh/profiles/desktop` profile, which is **managed exclusively by the application** (the CLI refuses `dsh --profile desktop`). It runs **the same DSH runtime version as the CLI**, so since v0.5.9 this plugin declares peer ranges covering both `^0.1.x` and `^0.2.0-rc.2`: either side installs it directly, with **no `dsh plugin allow-version` exemption needed**.
+The official desktop client (the Electron `DeepSeek Harness.exe`) boots the `~/.dsh/profiles/desktop` profile, which is **managed exclusively by the application** (the CLI refuses `dsh --profile desktop`). It runs **the same DSH runtime version as the CLI**, so this plugin declares `engines.dsh` and peer ranges covering `^0.1.x`, `^0.2.0-rc.2`, and `^0.3.0-rc.3`: either side installs it directly, with **no `dsh plugin allow-version` exemption needed**.
 
 Installation is the same, through the desktop client's plugin manager:
 
@@ -51,6 +63,8 @@ Installation is the same, through the desktop client's plugin manager:
 > When installing a local directory by hand (outside the marketplace), note that the dependency alone is not enough: **`dsh-qq-onebot-bridge` must also be listed in that profile's `package.json` under `dsh.profile.bundles`**, otherwise the loader never mounts it — it shows up as an installed dependency but does nothing (measured on this machine). A marketplace install does this for you.
 
 > ⚠️ **Only one instance per machine may host the QQ bridge**: the web host and the desktop client can both install this plugin, but they compete for the same OneBot port (6700 by default) and only one can bind it — the other reports the true reason and **retries every 15 seconds**, taking over automatically once the port is free (since v0.5.9 it neither crashes nor blocks host startup). **Do not "just give the other profile a different port" to run both**: they share one `cwd` (`qq-sessions.json`, `qq-memory/`, `qq-reminders.json`, points and stats all live there), two instances writing it will clobber each other, and with `injectDryRun:false` queued injections would really be sent twice. To pin one host, **enable the plugin in only one profile** (remove it from the other's `dsh.profile.bundles`), or give it a different `cwd` as well.
+
+<a id="settings"></a>
 
 ## Toggling features from DSH Settings (v0.6 "QQ助手")
 
@@ -70,6 +84,8 @@ After installing the plugin and **restarting the host once** (so the panel route
   - The 控制台（独立进程） link goes through the host's `/qqai/console`: when the console is up it 302s to the **tokenized** address (no manual token copying), and when it is down it returns a page telling you which command to run — no more "clicked it and it just would not connect". The token is read server-side only and never appears in the panel payload.
 
 > Need a key that is not on the panel? Edit the profile's `cordis.patch.yml` directly (the panel header shows which file that is). The panel deliberately exposes only the everyday switches instead of being a general config editor.
+
+<a id="config"></a>
 
 ## Configuration
 
@@ -172,6 +188,11 @@ Override `id: dsh-qq-onebot-bridge` config in the profile's `cordis.patch.yml` (
 | `imageTrashDir` | `''` | Trash directory (empty = `cwd/qq-trash`); never auto-pruned, clean it up yourself when convenient |
 | `memoryEnabled` | `true` | Per-chat persistent memory (recent conversation saved to `cwd/qq-memory/`, restored after host restarts; `/new` clears it) |
 | `memoryMaxEntries` | `30` | Max conversation lines kept per chat |
+| `longTermMemoryEnabled` | `true` | Per-chat structured long-term memory (birthdays, anniversaries, preferences, promises) in `cwd/qq-longterm-memory/`; `/记住`, `/记忆`, `/忘记`, `/清空记忆`, plus `qq_remember` for the agent |
+| `longTermMemoryMaxEntries` | `100` | Max structured memories kept per chat (low-importance/oldest are evicted first) |
+| `longTermMemoryInjectCount` | `12` | Max long-term memories injected into the session system prompt |
+| `longTermMemoryInjectChars` | `1200` | Character budget for the injected long-term memory block |
+| `longTermMemoryDir` | `''` | Long-term memory directory (empty = `cwd/qq-longterm-memory`) |
 | `rateLimitEnabled` | `false` | Outbound reply rate limiting (off by default); when on, each chat gets at most `rateLimitMaxReplies` replies per window |
 | `rateLimitMaxReplies` | `10` | Max replies per chat per window |
 | `rateLimitWindowSeconds` | `60` | Rate limit sliding window (seconds) |
@@ -248,6 +269,8 @@ Override `id: dsh-qq-onebot-bridge` config in the profile's `cordis.patch.yml` (
 > Want to know "what breaks when I swap the OneBot implementation"? See **[docs/COMPAT.en.md](docs/COMPAT.en.md)**, or just send
 > `/health` — the first line names the detected implementation, the next ones name failed actions with the most likely reason.
 
+<a id="onebot"></a>
+
 ## OneBot side setup
 
 With NapCat, set the WebSocket client URL in the OneBot11 config to:
@@ -281,6 +304,8 @@ Other implementations work the same way (LLOneBot: reverse WebSocket; OpenShamro
   directory differs from the console's** (the plugin writes `<its own cwd>\qq-runtime.json`; starting the host from the
   console keeps both in sync).
 
+<a id="stt"></a>
+
 ## Speech-to-text (STT)
 
 **Trigger rules** (final):
@@ -298,6 +323,8 @@ Notes:
 - Zhipu GLM-ASR-2512 accepts wav/mp3, **≤ 30 s**, ≤ 25 MB; use SiliconFlow or another endpoint for longer audio
 - The Zhipu endpoint requires the multipart field `file` (binary) — the documented `file_base64` field is rejected at runtime with error 1214
 
+<a id="video"></a>
+
 ## Video understanding (optional, off by default)
 
 With `videoEnabled=true`:
@@ -311,6 +338,10 @@ With `videoEnabled=true`:
 - With `sttEnabled`, the video's audio is transcribed by the existing STT provider;
 - The console now has a dedicated **Video** nav section: recent `qq-videos/peek-*` analyses (duration/window/frames/sheets/audio/transcript/path) plus editable **enabled / max seconds / frames / size cap / vision mode / provider / API base / model / key / prompt / analyser command** (writes `cordis.patch.yml`, effective after host reload; keys are write-only and never echoed). A **Test connection** button validates Key/Base/Model only (local/command make no network call). Each row can preview contact sheets/frames/transcript; delete moves the whole `peek-*` folder into `qq-trash/` (recycle-first).
 
+> Key redaction and file retention rules live in [`CHANGELOG.md`](CHANGELOG.md) v0.8.9 “Video and keys”.
+
+<a id="sessions"></a>
+
 ## Session grouping
 
 - Groups: with `sessionMode: chat` (default), each group has one session shared by all members; with `user`, one session per sender
@@ -318,12 +349,16 @@ With `videoEnabled=true`:
 - The agent's system prompt includes the chat scope ("You are chatting in QQ group xxx" / "You are in a private QQ chat with user xxx") and is told not to mix up context between chats
 - `/new` resets only the **current** session; sessions live in memory and are rebuilt after a host restart (not persisted)
 
+<a id="faces"></a>
+
 ## Face system
 
 - `[face:鼓掌]`-style markers in replies are expanded into CQ face segments (see the yellow-face table in `lib/faces.js`, ~70 entries)
 - With `faceEnabled=true`, each session registers `qq_face_list` / `qq_face_send` tools
 - Dropping image files into `cwd/qq-faces/` registers them as sendable stickers automatically (file name = sticker name); deleting a file removes it
 - With `autoCollectStickers=true`, image stickers from incoming messages are collected automatically
+
+<a id="extensions"></a>
 
 ## Extension seams (v0.7.0)
 
@@ -440,6 +475,26 @@ Once something is public and used, it cannot be renamed casually — so the rule
   whole**, since those force a re-anchor. (Asked for by issue #4's author: his patch library locates edits by "replace this
   unique string in the pristine tree", so a changed import line kills the anchor.)
 
+<a id="memory"></a>
+
+## Persona & memory (important)
+
+This plugin ships **no persona, preferences, or group rules**. The whale-girl persona, Q&A preferences, and group behavior rules are injected into every QQ session by the **dsh-mnemon** plugin's runtime memory (`~/.mnemon/runtime/USER.md` + `MEMORY.md`) — the plugin provides the *functionality*, memory provides the *personality*, and the two are fully decoupled. Change the persona by editing Mnemon memory; change behavior by editing this plugin.
+
+### Long-term memory (v0.8.10)
+
+On top of the full DSH session, the 30-line rolling window, the searchable archive and Mnemon persona, the bridge now keeps a small **structured long-term memory per chat**:
+
+- `cwd/qq-longterm-memory/<chatKey>.json`, isolated per group/private chat;
+- birthdays, anniversaries, preferences, promises, one-off events and plain facts;
+- dates accept `YYYY-MM-DD` (one-off) and `MM-DD` (annual); birthdays/anniversaries are annual automatically;
+- at session start it injects at most `longTermMemoryInjectCount` entries / `longTermMemoryInjectChars` characters; near dates rank first and show “N days left”;
+- users can use `/记住 …`, `/记忆`, `/忘记 …`, `/清空记忆`; the agent can use `qq_remember` / `qq_memory_list`;
+- `/new` clears only the session and rolling `qq-memory`, not long-term memory; `/清空记忆` moves the file to `qq-trash` instead of deleting it;
+- in groups, regular members can delete only entries they created; admins can delete the chat's entries. Memory is never shared across chats.
+
+<a id="commands"></a>
+
 ## Commands & debugging
 
 **The command list is not hard-coded in the README, because it is generated from the switches you turned on** — send
@@ -457,6 +512,7 @@ Summary by purpose; details in `docs/FEATURES.md`:
 | Keyword watch | `/订阅 keyword` private alerts · `/订阅列表` · `/取消订阅 keyword` (groups, default off; max 20 per member, 5-minute cooldown) |
 | Group ops | `/mute` `/unmute` `/kick` `/clear` · `/公告` `/全员禁言` `/名片` `/头衔` · `/批量踢` · `/退群` (careful) |
 | Admin / debug | `/reminders` reminders · `/todo` todos · `/日报` daily report · `/kw` keyword replies · `/播报` broadcasts · `/赞榜` `/谁赞了` · `/点赞` `/戳` |
+| Long-term memory | `/记住 my birthday is 10-12` · `/记忆` list · `/忘记 birthday` · `/清空记忆` (groups: admin only; moved to `qq-trash`, recoverable) |
 
 The two you will use most:
 
@@ -473,13 +529,7 @@ The two you will use most:
 - Host error log: redirect stderr when starting `dsh web` (e.g. `%LOCALAPPDATA%\qq-host-err.log`) to diagnose startup crashes
 - Key log markers: `voice fetched via get_record`, `quoted voice transcribed`, `followup sent (voice)`, `group msg without @bot ignored`
 
-## More docs
-
-- **[docs/ACCESS.md](docs/ACCESS.md)** — **access matrix**: which messages pass once the four gates and the two allowlists combine (including `allowUsersPrivateOnly`)
-- **[docs/DEBUG.en.md](docs/DEBUG.en.md)** — debugging: trace, offline replay, event injection, one-shot diagnostics, diagnostic bundles, acceptance page
-- **[docs/EXTENSIONS.en.md](docs/EXTENSIONS.en.md)** — the **extension seam**: the `ctx.qqBridge` outlet, read-only events, the seven provider rules, `instanceId`, taint `source`, and the config keys that affect third parties
-- **[docs/COMPAT.en.md](docs/COMPAT.en.md)** — **what happens when you swap the OneBot implementation**: all 71 actions in three tiers (standard / extension / NapCat-only), a swap checklist, and why there is no active probing
-- **[docs/FEATURES.en.md](docs/FEATURES.en.md)** — v0.5 details: merged-forward expansion, `/文件` `/取` `/相册` `/ocr`, per-day archive and `/找`, members and group info, reactions
+<a id="console"></a>
 
 ## Standalone control console (`control/`, since v0.4.0)
 
@@ -533,9 +583,11 @@ Symptoms we actually hit, and why:
 
 Suggested order: is `6099` listening → did `QQ.exe` start → if both are fine but the page still fails, check `webui.json` for the port and token.
 
+<a id="tests"></a>
+
 ## Tests
 
-86 unit suites, 4887 assertions in `test/*-unit.mjs`, plus 3 live scripts:
+87 unit suites, 4932 assertions in `test/*-unit.mjs`, plus 3 live scripts:
 
 ```sh
 
@@ -543,7 +595,7 @@ Suggested order: is `6099` listening → did `QQ.exe` start → if both are fine
 
 node test/control-unit.mjs        # or one at a time: node test/<name>-unit.mjs
 
-#    62 files: bridge branches/commands/guards, console HTTP + diagnosis, recording/replay/injection,
+#    87 files: bridge branches/commands/guards, console HTTP + diagnosis, recording/replay/injection,
 
 #    injection safety boundaries, the hard-constraint acceptance page, the `/why` decision-chain wording…
 
@@ -565,11 +617,27 @@ node test/replay-live-host.mjs --token <console token>   # record -> offline rep
 The older `sim-*.mjs` protocol scripts are still in `test/` for manual poking (`node test/sim-group.mjs`, host running).
 The STT path is best tested with a real QQ voice message (simulated scripts require a real STT call).
 
-## Persona & memory (important)
+<a id="privacy"></a>
 
-This plugin ships **no persona, preferences, or group rules**. The whale-girl persona, Q&A preferences, and group behavior rules are injected into every QQ session by the **dsh-mnemon** plugin's runtime memory (`~/.mnemon/runtime/USER.md` + `MEMORY.md`) — the plugin provides the *functionality*, memory provides the *personality*, and the two are fully decoupled. Change the persona by editing Mnemon memory; change behavior by editing this plugin.
+## Privacy and redaction
 
-## ⚠️ Risks & compliance (read before use)
+Debugging usually means sending logs to someone else, so the plugin is explicit about where data goes:
+
+| Item | Rule |
+|---|---|
+| Diagnostic bundle | "导出诊断包" exports **redacted by default**: QQ ids are masked digit-by-digit (first two kept), message bodies become "[已脱敏 N 字]", and **token / apiKey / Bearer / `sk-…` are replaced with `<已隐藏>`**; the bundle carries a `REDACTED.json` describing the policy. Unchecking the box exports plaintext (with a warning toast) |
+| Runtime artefacts | `qq-inbox.jsonl` (message bodies), `qq-trace.jsonl` (chat keys + text snippets), `qq-runtime.json`, `qq-actions.log` are written to the local working directory only and are **all covered by `.gitignore`** (`qq-*/`, `qq-*.json`, `qq-*.jsonl`, `qq-*.log` plus explicit entries), so a cwd inside the repo still cannot commit them |
+| Console log | the startup URLs are printed as `token=<已隐藏>` (`--open` still opens the internal tokenized URL); the token lives only in the ignored `qq-control.json` and is never written to `qq-control-out.log` |
+| Host log | `qq-host-out.log` is DSH's own output and may contain the host token (`?token=…`). It is outside the repo and gitignored, but **do not share it raw**; the redacted diagnostic bundle masks it |
+| Recording redaction | `inboxRedact: true` masks QQ ids already at record time |
+| The repository | contains no keys, passwords or real QQ ids: secrets live only in your DSH profile config (outside the repo), and `test/privacy-unit.mjs` re-scans every tracked file on each test run (the private ids are read from your machine-local config or `DSH_QQ_PRIVATE_IDS`, never stored in the test) |
+| Console | binds `127.0.0.1` only, every endpoint needs the token (kept in the ignored `qq-control.json`), cross-site Origins are rejected |
+
+> Deployment fact: this plugin is a **DSH bundle** and runs inside a DSH profile; official peer dependencies (`@deepseek-ai/dsh-*`, `@deepseek-ai/schemastery`) are installed together with the profile. **Official packages must be imported by their full scoped name**: the unscoped `schemastery` is a different package (3.18.0) that only resolved when another plugin happened to hoist it into the shared node_modules — which is how `lib/` was written up to v0.4.0, and it fails with `ERR_MODULE_NOT_FOUND` on a clean install ([issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)); it now uses the scoped name, enforced statically by `test/static-unit.mjs` (a bare or undeclared import fails the test). `ws` is an ordinary runtime dependency, so a local-directory install needs the `npm install` step above. Copying `lib/` out and running it standalone still will not work by design.
+
+<a id="safety"></a>
+
+## Risks & compliance (read before use)
 
 ### Account risk control
 
@@ -595,14 +663,10 @@ This plugin ships **no persona, preferences, or group rules**. The whale-girl pe
   v0.7.9, off by default) — before sending, `sk-…` / `gh*_…` / `AKIA…` / JWTs / `Bearer …` / private-key blocks are masked
   (or the whole message is dropped when `outboundRedactBlock` is on), and the trace names the rule that fired (**never the
   text**). All three are off unless you turn them on.
-
-### Video and keys (v0.8.9)
-
-- Video understanding defaults to `videoProvider=local` (ffmpeg frames only, no upload); only explicit `qwen` / `gemini` calls leave the machine;
-- `qwen` sends contact-sheet images; `gemini` uploads the **whole video including audio** to Google Files API — do not use it for sensitive clips;
-- `videoApiKey` lives only in your DSH profile (`cordis.patch.yml`, plaintext on your disk); the console reports “configured” and never echoes it, host logs/responses mask it as `<已隐藏>`, and diagnostic bundles do not include the profile config;
-- video/contact sheets/exports follow `imageRetentionDays` (default 14) and are moved to `qq-trash/` on host start, never permanently deleted;
-- `/导出` files are delivered privately: groups require an admin and never upload the file to the group. Export files are included in the same retention cleanup.
+- **Prompt injection**: external content the model sees (forwarded messages, group files, web echoes) can carry instructions.
+  By default it is processed normally, with only a system-prompt rule saying external content is untrusted. For more, turn on the
+  **taint window** in the panel's Experimental group — after an injection-looking message, outbound writes for a while become
+  dry-runs (**side effect: replies stop reaching QQ and are only visible in trace and the panel status line**)
 
 ### Compliance tips
 
@@ -614,31 +678,17 @@ This plugin ships **no persona, preferences, or group rules**. The whale-girl pe
 
 This plugin is provided for technical learning and personal research. Users must assess and bear all risks and consequences of using third-party QQ protocols themselves.
 
-## Security notes
+<a id="docs"></a>
 
-- With `allowUsers` / `allowGroups` empty, all messages are denied by default — list your own QQ id and groups before use
-- The port listens on 127.0.0.1 only; do not expose it
-- OneBot implementations themselves carry QQ ban risk; assess third-party bot protocols yourself
-- **Prompt injection**: external content the model sees (forwarded messages, group files, web echoes) can carry instructions.
-  By default it is processed normally, with only a system-prompt rule saying external content is untrusted. For more, turn on the
-  **taint window** in the panel's Experimental group — after an injection-looking message, outbound writes for a while become
-  dry-runs (**side effect: replies stop reaching QQ and are only visible in trace and the panel status line**)
+## More docs
 
-## Privacy and redaction
+- **[docs/ACCESS.md](docs/ACCESS.md)** — **access matrix**: which messages pass once the four gates and the two allowlists combine (including `allowUsersPrivateOnly`)
+- **[docs/DEBUG.en.md](docs/DEBUG.en.md)** — debugging: trace, offline replay, event injection, one-shot diagnostics, diagnostic bundles, acceptance page
+- **[docs/EXTENSIONS.en.md](docs/EXTENSIONS.en.md)** — the **extension seam**: the `ctx.qqBridge` outlet, read-only events, the seven provider rules, `instanceId`, taint `source`, and the config keys that affect third parties
+- **[docs/COMPAT.en.md](docs/COMPAT.en.md)** — **what happens when you swap the OneBot implementation**: all 71 actions in three tiers (standard / extension / NapCat-only), a swap checklist, and why there is no active probing
+- **[docs/FEATURES.en.md](docs/FEATURES.en.md)** — v0.5 details: merged-forward expansion, `/文件` `/取` `/相册` `/ocr`, per-day archive and `/找`, members and group info, reactions
 
-Debugging usually means sending logs to someone else, so the plugin is explicit about where data goes:
-
-| Item | Rule |
-|---|---|
-| Diagnostic bundle | "导出诊断包" exports **redacted by default**: QQ ids are masked digit-by-digit (first two kept), message bodies become "[已脱敏 N 字]", and **token / apiKey / Bearer / `sk-…` are replaced with `<已隐藏>`**; the bundle carries a `REDACTED.json` describing the policy. Unchecking the box exports plaintext (with a warning toast) |
-| Runtime artefacts | `qq-inbox.jsonl` (message bodies), `qq-trace.jsonl` (chat keys + text snippets), `qq-runtime.json`, `qq-actions.log` are written to the local working directory only and are **all covered by `.gitignore`** (`qq-*/`, `qq-*.json`, `qq-*.jsonl`, `qq-*.log` plus explicit entries), so a cwd inside the repo still cannot commit them |
-| Console log | the startup URLs are printed as `token=<已隐藏>` (`--open` still opens the internal tokenized URL); the token lives only in the ignored `qq-control.json` and is never written to `qq-control-out.log` |
-| Host log | `qq-host-out.log` is DSH's own output and may contain the host token (`?token=…`). It is outside the repo and gitignored, but **do not share it raw**; the redacted diagnostic bundle masks it |
-| Recording redaction | `inboxRedact: true` masks QQ ids already at record time |
-| The repository | contains no keys, passwords or real QQ ids: secrets live only in your DSH profile config (outside the repo), and `test/privacy-unit.mjs` re-scans every tracked file on each test run (the private ids are read from your machine-local config or `DSH_QQ_PRIVATE_IDS`, never stored in the test) |
-| Console | binds `127.0.0.1` only, every endpoint needs the token (kept in the ignored `qq-control.json`), cross-site Origins are rejected |
-
-> Deployment fact: this plugin is a **DSH bundle** and runs inside a DSH profile; official peer dependencies (`@deepseek-ai/dsh-*`, `@deepseek-ai/schemastery`) are installed together with the profile. **Official packages must be imported by their full scoped name**: the unscoped `schemastery` is a different package (3.18.0) that only resolved when another plugin happened to hoist it into the shared node_modules — which is how `lib/` was written up to v0.4.0, and it fails with `ERR_MODULE_NOT_FOUND` on a clean install ([issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)); it now uses the scoped name, enforced statically by `test/static-unit.mjs` (a bare or undeclared import fails the test). `ws` is an ordinary runtime dependency, so a local-directory install needs the `npm install` step above. Copying `lib/` out and running it standalone still will not work by design.
+<a id="changelog"></a>
 
 ## Changelog
 
@@ -648,11 +698,11 @@ Debugging usually means sending logs to someone else, so the plugin is explicit 
 
 The five most recent versions (always kept rolling):
 
+- **v0.8.10** — structured long-term memory (`/记住`, `/记忆`, `/忘记`, `/清空记忆`, `qq_remember` / `qq_memory_list`), DSH 0.3.0-rc.3 compatibility, SnowCat console (start / relogin / stop / live QR / no repeated browser popups), console working-directory and health fixes, README cleanup.
 - **v0.8.9** — video understanding (private auto / group quote + @; local frames, swappable Qwen / Gemini backend, dedicated console section and config), chat export (md/csv/json; groups deliver to the admin privately), `/summary [N]` archive summaries, group-file search / nested download, keyword watches, activity sign-up.
 - **v0.8.8** — log-page keyword/errors-only filters plus download/copy (tokens masked); recently used command-palette entries pinned; live-event export of the current filter; group activity dashboard (7/14/30-day trend + CSV); voice page shows service listening state and can save a trial's voice as default.
 - **v0.8.7** — Ctrl+K command palette + sliding sidebar selection; the voice lab moves into the console (in-page toggles / backend switch / service config / start-stop, now via pythonw so a closed window cannot abort it); a "health trend" card; privacy hardening (console-log tokens masked, diagnostic bundle masks token / apiKey / Bearer / `sk-…`)
 - **v0.8.6** — debuggability trio for the console: a standalone health-report page `/report`, settings change history, and a standalone voice lab `/voice` (TTS/STT trials plus per-attempt voice / speed / ±12 semitone pitch / sampling overrides); console rebuilt with a six-group sidebar and single-column cards; `lib/` only gains voice routes and TTS parameters — **the patch-surface files `bridge.js` / `index.js` / `panel.js` are untouched**
-- **v0.8.5** — guard rails first: contract tests for 8 new and 13 old endpoints (route coverage 21/41 → 41/41, which immediately caught a missing `unlinkSync` import that made "delete backup" and "restore from trash" return 500), drill-down for files and plugins, a port panorama, batch trash cleanup, traceId chains from the log page, `docs/ACCESS.md` access matrix, and `tools/audit.mjs`; **`lib/` untouched**
 
 **Older versions (the v0.4 line and earlier) are in [CHANGELOG.md](CHANGELOG.md)** — the full history, including every release's defect list and test counts.
 You can also filter by version on the [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) page (each entry carries a `compare/v<previous>...v<this>` diff link).

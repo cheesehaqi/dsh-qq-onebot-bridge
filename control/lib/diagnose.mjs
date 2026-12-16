@@ -31,7 +31,11 @@ export function runDiagnose({ config, snapshot, runtime, events = [], now = Date
 
   // ---- 本机依赖 ----
   checks.push(item('node', 'node 可执行文件', config?.nodeExe && exists(config.nodeExe), config?.nodeExe || '未探测到', '设置 qq-control.json 的 nodeExe'))
-  checks.push(item('dsh', 'DSH 宿主入口 bin.js', config?.dshBin && exists(config.dshBin), config?.dshBin || '未探测到', '用 --print-config 检查探测结果，或手动设置 dshBin'))
+  if (String(config?.dshDesktopApp ?? '').trim() !== '') {
+    checks.push(item('dsh', 'DSH 桌面端', exists(config.dshDesktopApp), config.dshDesktopApp, '设置 dshDesktopApp 为 DeepSeek Harness.exe 的实际路径'))
+  } else {
+    checks.push(item('dsh', 'DSH 宿主入口 bin.js', config?.dshBin && exists(config.dshBin), config?.dshBin || '未探测到', '用 --print-config 检查探测结果，或手动设置 dshBin'))
+  }
   checks.push(item('napcat-bat', 'NapCat 启动脚本', config?.napcatBat && exists(config.napcatBat), config?.napcatBat || '未探测到',
     '设置 napcatBat，或先安装 NapCat（填 bootmain\\launcher.bat，别填 napcat.bat：那个在这版只是拉起加载器 + pause）', 'warn'))
   checks.push(item('cwd', '宿主工作目录', Boolean(config?.cwd) && exists(config.cwd), config?.cwd || '未设置', '设置 cwd（宿主与桥都在这个目录读写日志/状态）'))

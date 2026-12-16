@@ -796,7 +796,7 @@ function render(status) {
   document.getElementById('procMeta').innerHTML =
     `NapCat 加载器：${napcat.length ? napcat.map((p) => `${p.name}#${p.pid}`).join('、') : '未运行'}｜` +
     `个人 QQ 客户端：${qqClients.length} 个${managed ? '（受 NapCat 管理）' : '（<b>不受管，控制台不会结束它们</b>）'}｜` +
-    `扫码图：${qr.exists ? (qr.fresh ? `新鲜（${qr.ageSeconds}s 前）` : `较旧（${Math.round(qr.ageSeconds / 60)} 分钟前）`) : '未生成'}`;
+    `扫码图：${qr.live ? 'SnowCat 实时获取（打开「登录二维码」刷新）' : (qr.exists ? (qr.fresh ? `新鲜（${qr.ageSeconds}s 前）` : `较旧（${Math.round(qr.ageSeconds / 60)} 分钟前）`) : '未生成')}`;
   const napcatStop = document.getElementById('napcatStopBtn');
   napcatStop.disabled = !managed;
   napcatStop.title = managed ? '结束 NapCat 加载器（taskkill /T 会连带其 QQ 子进程）' : '未检测到 NapCat，按钮已禁用以免误杀个人 QQ';

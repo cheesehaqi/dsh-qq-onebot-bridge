@@ -119,6 +119,8 @@ check('npx 缓存为空时返回空串', detectDshBin({ roots: [], readdir: () =
 const warnings = configWarnings({ ports: { control: 8799 }, nodeExe: process.execPath, dshBin: 'C:/nope/bin.js', napcatBat: '', cwd: '' })
 check('配置提醒：缺 dsh bin / napcat / cwd', warnings.some((w) => w.includes('dsh bin.js')) && warnings.some((w) => w.includes('NapCat')) && warnings.some((w) => w.includes('工作目录')), warnings.join(' | '))
 check('配置提醒：非法端口', configWarnings({ ports: { onebot: 70000 }, nodeExe: process.execPath }).some((w) => w.includes('端口配置非法')))
+const desktopWarnings = configWarnings({ ports: { control: 8799 }, nodeExe: process.execPath, dshBin: '', dshDesktopApp: process.execPath, napcatBat: '', cwd: '' })
+check('配置提醒：配置 DSH 桌面端后不再要求旧 dshBin', !desktopWarnings.some((w) => w.includes('dsh bin.js')), desktopWarnings.join(' | '))
 
 // ----------------------------------------------------------------- guards ----
 const snapshot = {
@@ -206,6 +208,26 @@ check('识别个人 QQ 客户端但标记为不受管', personalStatus.processes
 const refusedNapcat = await personalQq.stopNapcat()
 check('拒绝结束个人 QQ 客户端', refusedNapcat.ok === false && refusedNapcat.reason.includes('个人版'), refusedNapcat.reason)
 
+// SnowCat 停止：只走 stop.bat（它按 6099 进程树停止），不能落入 NapCat 加载器分支。
+let snowListening = true
+let snowStopCalls = 0
+const snowStopExec = (command, args, options, callback) => {
+  const done = typeof options === 'function' ? options : callback
+  if (command === 'cmd.exe') { snowStopCalls += 1; snowListening = false; return done(null, '', '') }
+  if (command === 'netstat') {
+    return done(null, snowListening ? '  TCP    127.0.0.1:6099    0.0.0.0:0    LISTENING    20892\n' : '', '')
+  }
+  return done(null, '"QQ.exe","20892","Console","1","1 K"\n', '')
+}
+const snowStopper = createSupervisor(
+  { ...config, protocolImpl: 'snowcat', napcatBat: 'C:/Snow/launcher.bat', logs: {} },
+  { exec: snowStopExec, exists: (file) => String(file).endsWith('stop.bat') },
+)
+const snowStopped = await snowStopper.stopNapcat()
+check('SnowCat 停止：走 stop.bat 并确认 6099 已关（不按 NapCat 加载器/进程名杀）',
+  snowStopped.ok === true && snowStopCalls === 1 && snowStopped.reason.includes('SnowCat'),
+  snowStopped.reason)
+
 // 启动宿主：spawn 被替换，只检查命令构造
 let spawned = null
 const spawnStub = (command, args, options) => { spawned = { command, args, options }; return { pid: 4242, unref() {} } }
@@ -213,6 +235,20 @@ const starter = createSupervisor({ ...config, cwd: dir, nodeExe: 'node.exe', dsh
 const started = await starter.startHost()
 check('startHost 用 --no-open 启动且不弹浏览器', started.ok === true && spawned.args.includes('web') && spawned.args.includes('--no-open'), JSON.stringify(spawned))
 check('startHost 返回 PID', started.pid === 4242)
+let desktopSpawned = null
+const desktopStarter = createSupervisor(
+  { ...config, cwd: dir, nodeExe: '', dshBin: '', dshDesktopApp: 'C:/Apps/DeepSeek Harness.exe', logs: {} },
+  {
+    exec: (c, a, o, cb) => (typeof o === 'function' ? o : cb)(null, '', ''),
+    exists: (file) => file === 'C:/Apps/DeepSeek Harness.exe',
+    spawnImpl: (command, args, options) => { desktopSpawned = { command, args, options }; return { pid: 4245, unref() {} } },
+  },
+)
+const desktopStarted = await desktopStarter.startHost()
+check('DSH 0.3：startHost 直接拉起配置的桌面端 exe（不走旧 dshBin/node）',
+  desktopStarted.ok === true && desktopStarted.pid === 4245
+  && desktopSpawned?.command === 'C:/Apps/DeepSeek Harness.exe' && desktopSpawned.args.length === 0,
+  JSON.stringify({ desktopStarted, desktopSpawned: desktopSpawned && { command: desktopSpawned.command, args: desktopSpawned.args } }))
 check('startDetached 拒绝空命令', (() => { try { startDetached({ command: '' }); return false } catch { return true } })())
 
 // --------------------------------------------------------------- server ------
@@ -570,6 +606,39 @@ check('qrStatus 新鲜判定用 QR_STALE_SECONDS',
     missing.ok === true && missing.exists === false && missing.dataUrl === '' && missing.hint.includes('没有二维码'),
     missing.hint)
   rmSync(qrDir, { recursive: true, force: true })
+}
+
+/**
+ * SnowCat 不写二维码 PNG：控制台的 /api/qr 必须现场调 WebUI API 并编码，
+ * 否则它在独立控制台里永远只会显示 qq-control.json 里那张旧静态图。
+ */
+{
+  const snowDir = mkdtempSync(join(tmpdir(), 'qq-snowcat-qr-'))
+  mkdirSync(join(snowDir, 'config'), { recursive: true })
+  writeFileSync(join(snowDir, 'launcher.bat'), '@echo off\r\n')
+  writeFileSync(join(snowDir, 'config', 'webui.json'), JSON.stringify({ token: 'snowcat-test-token' }))
+  let loginCalls = 0
+  let qrCalls = 0
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/api/auth/login')) {
+      loginCalls += 1
+      return { json: async () => ({ code: 0, data: { Credential: 'test-cred' } }) }
+    }
+    qrCalls += 1
+    return { json: async () => ({ code: 0, data: { qrcode: `https://txz.qq.com/p?k=ctrl-${qrCalls}` } }) }
+  }
+  const sup = createSupervisor({
+    ...config, protocolImpl: 'snowcat', napcatBat: join(snowDir, 'launcher.bat'), napcatQr: '',
+    ports: { ...config.ports, napcat: 6099 },
+  }, { fetchImpl, now: () => Date.now() })
+  const first = await sup.qr()
+  const second = await sup.qr()
+  check('SnowCat 控制台 qr(): 现场取码 → GIF dataUrl；刷新取新码但不重复登录',
+    first.ok === true && first.exists === true && first.fresh === true
+    && first.dataUrl.startsWith('data:image/gif;base64,') && second.dataUrl.startsWith('data:image/gif;base64,')
+    && first.dataUrl !== second.dataUrl && qrCalls === 2 && loginCalls === 1,
+    JSON.stringify({ qrCalls, loginCalls, len: first.dataUrl.length }))
+  rmSync(snowDir, { recursive: true, force: true })
 }
 
 /**
