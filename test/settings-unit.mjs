@@ -1762,6 +1762,115 @@ check('★管理员分支走 WMI Win32_Process.Create，且 if/else 之间没有
   check('探测表把用户填的路径排在第一位（填了就用它）',
     detectNapcatBat({ configured: 'D:\\My\\napcat.bat', env: {}, exists: () => true }) === 'D:\\My\\napcat.bat'
     && detectNapcatBat({ configured: 'D:\\My\\napcat.bat', env: {}, exists: () => false }) === '')
+  /**
+   * SnowCat 没有 NapCat 的加载器进程：重新登录必须走同目录的 relogin.bat，
+   * 不能退回到 planNapcatAction('relogin') 的“找不到加载器就拒绝 / taskkill PID”分支。
+   */
+  {
+    const snowRoot = join(dir, 'snowcat-mode-root')
+    const snowWork = join(dir, 'snowcat-mode-work')
+    mkdirSync(snowRoot, { recursive: true })
+    mkdirSync(snowWork, { recursive: true })
+    const snowLauncher = join(snowRoot, 'launcher.bat')
+    writeFileSync(snowLauncher, '@echo off\r\n', 'utf8')
+    writeFileSync(join(snowRoot, 'relogin.bat'), '@echo off\r\n', 'utf8')
+    mkdirSync(join(snowRoot, 'config'), { recursive: true })
+    writeFileSync(join(snowRoot, 'config', 'webui.json'), JSON.stringify({ token: 'snowcat-test-token' }), 'utf8')
+    writeFileSync(join(snowRoot, 'qq-control.json'), JSON.stringify({
+      cwd: snowWork, napcatBat: snowLauncher, protocolImpl: 'snowcat', ports: { napcat: 6099 },
+    }), 'utf8')
+    const snowRoutes = []
+    const snowShims = []
+    const snowSpawned = []
+    let snowLogMtime = Date.now() - 5000
+    mountQqAiPanel({
+      webServer: {
+        register(route) {
+          snowRoutes.push(route)
+          return () => { const at = snowRoutes.indexOf(route); if (at >= 0) snowRoutes.splice(at, 1) }
+        },
+      },
+    }, {
+      profile: 'web', config: {}, env, linkSources: { root: snowRoot },
+      readFile: (target, encoding) => (String(target).endsWith('.log')
+        ? '=== shim start 2026/12/17 1:00:00 ===\r\n'
+        : readFileSync(target, encoding)),
+      writeFile: (file, content, encoding) => { snowShims.push({ file, content }); return writeFileSync(file, content, encoding) },
+      stat: (target) => (String(target).endsWith('.log') ? { mtimeMs: snowLogMtime } : statSync(target)),
+      probe: async () => false, exists: (file) => existsSync(file), napcatWaitMs: 0,
+      spawnDetached: async ({ command, args }) => {
+        snowSpawned.push({ command, args })
+        snowLogMtime = Math.max(Date.now(), snowLogMtime + 1)
+        return { pid: 4243, failed: false, code: 0, stdout: 'QAI-ELEVATED', stderr: '' }
+      },
+      exec: (command, args, options, callback) => (typeof options === 'function' ? options : callback)(null, '', ''),
+    })
+    const snowRelogin = makeResponse()
+    await snowRoutes.find((r) => r.path === '/qqai/napcat/relogin').handler(fakeRequest('POST', {}, JSON_HEADERS), snowRelogin)
+    const snowBody = JSON.parse(snowRelogin.out.body)
+    const snowShim = String(snowShims[0]?.content ?? '')
+    check('SnowCat 重新登录：走 relogin.bat（不用 NapCat 加载器 PID，不按 PID 杀进程）',
+      snowRelogin.out.status === 200 && snowBody.ok === true && snowBody.action === 'relogin'
+      && snowSpawned.length === 1 && snowShim.includes('relogin.bat')
+      && !snowShim.includes('taskkill /PID') && !snowShim.includes('NapCatWinBootMain'),
+      brief({ status: snowRelogin.out.status, reason: snowBody.reason?.slice(0, 100), shim: snowShim.slice(-120) }))
+    const preflightRoutes = []
+    let preflightSpawns = 0
+    mountQqAiPanel({
+      webServer: {
+        register(route) {
+          preflightRoutes.push(route)
+          return () => { const at = preflightRoutes.indexOf(route); if (at >= 0) preflightRoutes.splice(at, 1) }
+        },
+      },
+    }, {
+      profile: 'web', config: {}, env, linkSources: { root: snowRoot },
+      readFile: readFileSync, writeFile: writeFileSync, probe: async () => false,
+      exists: (file) => existsSync(file), napcatWaitMs: 0,
+      spawnDetached: async () => { preflightSpawns += 1; throw new Error('普通 QQ 在跑时不该提权拉起 SnowCat') },
+      exec: (command, args, options, callback) => (typeof options === 'function' ? options : callback)(null, 'C:\\Apps\\QQ.exe\r\n', ''),
+    })
+    const preflightRes = makeResponse()
+    await preflightRoutes.find((r) => r.path === '/qqai/napcat/start').handler(fakeRequest('POST', {}, JSON_HEADERS), preflightRes)
+    const preflightBody = JSON.parse(preflightRes.out.body)
+    check('SnowCat 启动前：普通 QQ 在跑就立刻拒绝（ok=false，不拉起，不自动关普通 QQ）',
+      preflightBody.ok === false && preflightBody.started === false && preflightSpawns === 0
+      && preflightBody.reason.includes('普通 QQ') && preflightBody.reason.includes('不会自动结束普通 QQ'),
+      brief({ ok: preflightBody.ok, reason: preflightBody.reason }))
+
+    // SnowCat 不写 qrcode.png：面板必须现场调 WebUI API 取当前二维码，并编码成图片。
+    let snowQrCalls = 0
+    const snowcatFetch = async (url) => {
+      if (String(url).endsWith('/api/auth/login')) return { json: async () => ({ code: 0, data: { Credential: 'test-credential' } }) }
+      snowQrCalls += 1
+      return { json: async () => ({ code: 0, data: { qrcode: `https://txz.qq.com/p?k=snowcat-test-${snowQrCalls}` } }) }
+    }
+    const snowQrRoutes = []
+    mountQqAiPanel({
+      webServer: {
+        register(route) {
+          snowQrRoutes.push(route)
+          return () => { const at = snowQrRoutes.indexOf(route); if (at >= 0) snowQrRoutes.splice(at, 1) }
+        },
+      },
+    }, {
+      profile: 'web', config: {}, env, linkSources: { root: snowRoot },
+      readFile: readFileSync, writeFile: writeFileSync, probe: async () => true,
+      exists: (file) => existsSync(file), snowcatFetch,
+    })
+    const snowQrPanel = makeResponse()
+    await snowQrRoutes.find((r) => r.path === '/qqai/panel').handler(fakeRequest('GET'), snowQrPanel)
+    const snowQrPayload = JSON.parse(snowQrPanel.out.body)
+    const snowQrRes = makeResponse()
+    await snowQrRoutes.find((r) => r.path === '/qqai/napcat/qr').handler(
+      fakeRequest('GET', undefined, { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors' }), snowQrRes)
+    check('SnowCat 二维码：面板现场取码并返回可显示的 GIF；刷新会重新向 WebUI 取新码',
+      snowQrPayload.napcat?.qr?.fresh === true && snowQrPayload.napcat?.qr?.url === '/qqai/napcat/qr'
+      && snowQrRes.out.status === 200 && String(snowQrRes.out.headers['content-type']).includes('image/gif')
+      && Buffer.isBuffer(snowQrRes.out.body) && /^GIF8[79]a$/.test(snowQrRes.out.body.subarray(0, 6).toString('ascii'))
+      && snowQrCalls === 2,
+      brief({ fresh: snowQrPayload.napcat?.qr?.fresh, status: snowQrRes.out.status, calls: snowQrCalls, head: snowQrRes.out.body?.subarray?.(0, 6)?.toString?.('ascii') }))
+  }
   {
     // 空配置 + 探测不到 NapCat 的机器：报错必须是**人话 + 下一步**（原来只有"未配置 NapCat 启动脚本"）
     const noBatRoutes = []
@@ -2608,7 +2717,7 @@ check('resolveProfile 对不存在的 profile 名不瞎认，仍回落 web',
   && resolveProfile({ argv: ['node', 'bin.js', 'not-a-profile'], exists: () => false }).source === 'fallback',
   JSON.stringify(resolveProfile({ argv: ['node', 'bin.js', 'not-a-profile'], exists: () => false })))
 check('resolveProfile 兼容末尾带斜杠的 profile 路径',
-  resolveProfile({ argv: ['node', 'x', 'D:/dsh/profiles/desktop/'] }).profile === 'desktop')
+  resolveProfile({ argv: ['node', 'x', 'D:/example-dsh/profiles/desktop/'] }).profile === 'desktop')
 check('profileDirOf 用 DSH_HOME 或 ~/.dsh',
   profileDirOf('web', { DSH_HOME: 'D:/tmp/dsh' }).endsWith(join('profiles', 'web'))
   && profileDirOf('web', {}).includes(join('profiles', 'web')),

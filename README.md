@@ -2,7 +2,17 @@
 
 QQ ↔ DeepSeek Harness 双向桥插件（独立 bundle）。QQ 消息直接驱动 DSH agent 会话，agent 回复自动发回 QQ。
 
-当前版本 **v0.8.9** · [发布记录（Releases）](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [更新日志](CHANGELOG.md)
+当前版本 **v0.8.10** · [发布记录（Releases）](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [更新日志](CHANGELOG.md)
+
+## 目录
+
+- **开始使用**：[架构](#architecture) · [安装 / 卸载](#install) · [DSH 设置面板](#settings) · [配置](#config) · [OneBot 配置](#onebot)
+- **功能**：[语音转文字](#stt) · [视频理解](#video) · [会话分组](#sessions) · [表情系统](#faces) · [扩展接缝](#extensions) · [记忆与人设](#memory)
+- **运维**：[命令与调试](#commands) · [独立控制台](#console) · [测试](#tests) · [隐私与脱敏](#privacy)
+- **必读**：[风险与合规](#safety)
+- **其他**：[更多文档](#docs) · [更新日志](#changelog)
+
+<a id="architecture"></a>
 
 ## 架构
 
@@ -27,6 +37,8 @@ QQ 客户端 ←→ OneBot 实现（NapCat / LLOneBot / OpenShamrock / Lagrange�
   └─ 鉴权：仅 127.0.0.1 + token + 同源 Origin 校验
 ```
 
+<a id="install"></a>
+
 ## 安装 / 卸载
 
 ```sh
@@ -49,7 +61,7 @@ dsh plugin --profile web remove dsh-qq-onebot-bridge
 
 ### 官方桌面端（DSH Desktop）
 
-官方桌面端（Electron 版 `DeepSeek Harness.exe`）跑的是 `~/.dsh/profiles/desktop` 这个 profile，**由应用独占管理**（CLI 会拒绝 `dsh --profile desktop`），它和 CLI 版**共用同一个 DSH 运行时版本**——所以本插件从 v0.5.9 起声明的 peer 范围同时覆盖 `^0.1.x` 与 `^0.2.0-rc.2`，两边都能直接装、**不需要 `dsh plugin allow-version` 豁免**。
+官方桌面端（Electron 版 `DeepSeek Harness.exe`）跑的是 `~/.dsh/profiles/desktop` 这个 profile，**由应用独占管理**（CLI 会拒绝 `dsh --profile desktop`），它和 CLI 版**共用同一个 DSH 运行时版本**——所以本插件声明的 `engines.dsh` 与 peer 范围同时覆盖 `^0.1.x`、`^0.2.0-rc.2` 与 `^0.3.0-rc.3`，桌面端 / CLI 都能直接装，**不需要 `dsh plugin allow-version` 豁免**。
 
 装法与 web 版一致，只是走桌面端的插件管理界面：
 
@@ -60,6 +72,8 @@ dsh plugin --profile web remove dsh-qq-onebot-bridge
 > 手动/本地目录安装（不经市场）时注意：光有依赖还不够，**必须同时把 `dsh-qq-onebot-bridge` 加进该 profile `package.json` 的 `dsh.profile.bundles`**，加载器才会挂载它——只装依赖的话它只会出现在"已装依赖"里而不工作（本机实测）。市场安装会自动处理这一步。
 
 > ⚠️ **一台机器只允许一个实例托管 QQ 桥**：web 宿主与桌面端可以都装本插件，但两者抢同一个 OneBot 端口（默认 6700），只有一个能绑上——另一个会在日志里说明原因并**每 15 秒重试**，等端口释放后自动接管（v0.5.9 起不再崩溃、也不会拖住宿主启动）。**不要用"给另一个 profile 改个端口"来让两个都跑**：它们共用同一份 `cwd`（`qq-sessions.json` / `qq-memory/` / `qq-reminders.json` / 积分与统计…都在那儿），两个实例同时读写会互相覆盖，`injectDryRun:false` 时注入队列里的动作还会真的发两遍。要固定由某一个托管，正确做法是**只在一个 profile 里启用本插件**（另一个从 `dsh.profile.bundles` 里去掉），或者把 `cwd` 也分成两个不同目录。
+
+<a id="settings"></a>
 
 ## 在 DSH 设置里开关功能（v0.6「QQ助手」页）
 
@@ -84,6 +98,8 @@ dsh plugin --profile web remove dsh-qq-onebot-bridge
   - 点「控制台（独立进程）」走宿主的 `/qqai/console`：**跑着**就 302 到**带 token** 的地址（省掉手抄 token），**没跑**就回一页说明先跑哪条命令——不会再出现"点进去只看到连不上"。token 只在服务端读，**不进面板数据**。
 
 > 想改的键不在面板里？直接编辑 profile 的 `cordis.patch.yml`（面板顶行会显示它是哪个文件）。面板刻意只放"日常会动的开关"，不做成任意配置编辑器。
+
+<a id="config"></a>
 
 ## 配置
 
@@ -187,6 +203,11 @@ profile 的 `cordis.patch.yml` 覆盖 `id: dsh-qq-onebot-bridge` 的 config（�
 | `imageTrashDir` | `''` | 回收目录（空=`cwd/qq-trash`）；该目录**不会自动清理**，由你自行处理（本机可 `scripts/safe-delete.ps1` 送进回收站） |
 | `memoryEnabled` | `true` | 每会话持久化记忆（最近对话存 `cwd/qq-memory/`，宿主重启后自动恢复；`/new` 清除） |
 | `memoryMaxEntries` | `30` | 每个会话保留的对话条数上限 |
+| `longTermMemoryEnabled` | `true` | 每会话结构化长期记忆（生日/纪念日/偏好/约定），存 `cwd/qq-longterm-memory/`；`/记住`、`/记忆`、`/忘记`、`/清空记忆`，agent 也可用 `qq_remember` 保存 |
+| `longTermMemoryMaxEntries` | `100` | 每个会话最多保留多少条长期记忆（满了优先淘汰低重要性/旧条目） |
+| `longTermMemoryInjectCount` | `12` | 每次新会话最多注入多少条长期记忆到系统提示 |
+| `longTermMemoryInjectChars` | `1200` | 长期记忆注入的字符预算 |
+| `longTermMemoryDir` | `''` | 长期记忆目录（空=`cwd/qq-longterm-memory`） |
 | `rateLimitEnabled` | `false` | 回复限流开关（默认关闭）；开启后每会话窗口内最多回复 `rateLimitMaxReplies` 条 |
 | `rateLimitMaxReplies` | `10` | 限流窗口内每会话最大回复数 |
 | `rateLimitWindowSeconds` | `60` | 限流滑动窗口（秒） |
@@ -263,6 +284,8 @@ profile 的 `cordis.patch.yml` 覆盖 `id: dsh-qq-onebot-bridge` 的 config（�
 > 想知道"换了 OneBot 实现之后哪些功能会失效"：见 **[docs/COMPAT.md](docs/COMPAT.md)**，
 > 或者直接发 `/health` —— 第一行是识别到的实现，后面会点名失败过的动作与最可能的原因。
 
+<a id="onebot"></a>
+
 ## 用户侧（OneBot 实现）配置
 
 以 NapCat 为例：OneBot11 配置里把 WebSocket 客户端地址填成：
@@ -294,6 +317,8 @@ ws://127.0.0.1:6700/
   或**插件的工作目录与控制台配的不是同一个**（插件把快照写成 `<它自己的工作目录>\qq-runtime.json`；
   用控制台「启动宿主」两边就一致）。
 
+<a id="stt"></a>
+
 ## 语音转文字（STT）
 
 **触发规则**（最终版）：
@@ -310,6 +335,8 @@ ws://127.0.0.1:6700/
 注意事项：
 - 智谱 GLM-ASR-2512 限 wav/mp3、**≤ 30 秒**、≤ 25MB；更长的语音请换 SiliconFlow 等端点
 - 智谱接口的 multipart 字段必须是 `file`（二进制）——文档里写的 `file_base64` 实测会报 1214 错误
+
+<a id="video"></a>
 
 ## 视频理解（可选，默认关）
 
@@ -330,6 +357,10 @@ ws://127.0.0.1:6700/
 - 控制台左侧新增独立的「🎬 视频理解」栏：列出 `qq-videos/peek-*` 的最近分析（原片/分析区间/帧数/联系表/音轨/转写/目录）；同一栏可直接改**开关 / 最长秒数 / 抽帧数 / 大小上限 / 视觉方式 / 视频后端 / API Base / 模型 / Key / 提示词 / 分析器命令**（写 `cordis.patch.yml`，宿主热重载后生效；Key 只写不回显），并用「测试连接」只验证 Key/Base/Model 是否通（local/command 不发起网络请求）。
 - 每条分析可「查看」：预览联系表/前 8 帧、看音轨转写；「删除」会把整个 `peek-*` 目录移入 `qq-trash/`（回收站优先，不永久删除）。
 
+> 密钥脱敏与文件保留规则见 [`CHANGELOG.md`](CHANGELOG.md) v0.8.9「视频与密钥」。
+
+<a id="sessions"></a>
+
 ## 会话分组
 
 - 群聊：`sessionMode: chat`（默认）下每个群一个独立会话，全群共享上下文；`user` 下每群每人一个会话
@@ -337,12 +368,16 @@ ws://127.0.0.1:6700/
 - 会话创建时 agent 系统提示注入 chatScope（"你正在 QQ 群 xxx 里聊天"/"你在和用户 xxx 私聊"），并要求不串上下文
 - `/new` 仅重置**当前**会话；会话存内存，宿主重启后重建（不持久化）
 
+<a id="faces"></a>
+
 ## 表情系统
 
 - 回复文本里写 `[face:鼓掌]` 等标记会替换为对应 CQ 表情段（黄脸表见 `lib/faces.js`，约 70 个）
 - `faceEnabled=true` 时每个会话注册 `qq_face_list` / `qq_face_send` 工具
 - 手动把图片放进 `cwd/qq-faces/` 自动登记为可发送表情（文件名=表情名），删除文件自动剔除
 - `autoCollectStickers=true` 时自动收藏群消息里的图片表情
+
+<a id="extensions"></a>
 
 ## 扩展接缝（v0.7.0）
 
@@ -443,6 +478,26 @@ if (api.instanceId !== lastInstanceId) { lastInstanceId = api.instanceId; reRegi
   尤其是 `lib/bridge.js` **顶部的 import 块**、以及某个函数被**整块重写**这种会让人重锚的改动。
   （这条是 issue #4 作者要求的：他的补丁库靠"在 pristine 的哪个唯一字符串处替换"定位，import 一动锚点就没了。）
 
+<a id="memory"></a>
+
+## 记忆与人设说明（重要）
+
+本插件**不内置任何人设、偏好或群规则**。小鲸鱼人设、问答偏好、群内行为规则等记忆内容由 **dsh-mnemon 插件**的运行时记忆（`~/.mnemon/runtime/USER.md` + `MEMORY.md`）注入每个 QQ 会话——插件只负责"功能"，记忆只负责"灵魂"，两者完全解耦。换人设只改 Mnemon 记忆，换功能只动本插件。
+
+### 长期记忆（v0.8.10）
+
+在原有的「完整 DSH 会话 + 最近 30 条滚动记忆 + 可检索归档 + Mnemon 人设」之外，新增**每会话结构化长期记忆**：
+
+- 存 `cwd/qq-longterm-memory/<chatKey>.json`，按群/私聊隔离；
+- 记录生日、纪念日、偏好、约定、一次性事件和普通事实；
+- 日期支持 `YYYY-MM-DD`（一次性）和 `MM-DD`（每年重复），生日/纪念日自动按年度处理；
+- 每次新建/恢复会话时，只注入最多 `longTermMemoryInjectCount` 条、总字数不超过 `longTermMemoryInjectChars` 的记忆；生日/纪念日临近的排在前面，并带“还有 N 天”；
+- 用户可用 `/记住 …`、`/记忆`、`/忘记 …`、`/清空记忆`；agent 可用 `qq_remember` / `qq_memory_list` 工具；
+- `/new` 只清当前短期会话和 `qq-memory`，**不清长期记忆**；清空长期记忆走 `/清空记忆`，文件移入 `qq-trash` 而不是永久删除；
+- 群聊里普通成员只能删自己记的条目，管理员可删全群；长期记忆按聊天隔离，不跨群共享。
+
+<a id="commands"></a>
+
 ## 命令与调试
 
 **命令清单不写死在 README 里**，因为它是**按你打开的开关动态生成**的 —— 在 QQ 里发 **`/help`**（或「帮助」「菜单」）
@@ -459,6 +514,7 @@ if (api.instanceId !== lastInstanceId) { lastInstanceId = api.instanceId; reRegi
 | 关键词订阅 | `/订阅 关键词` 私聊收提醒 · `/订阅列表` · `/取消订阅 关键词`（群聊、默认关；最多 20 个/人，5 分钟冷却） |
 | 群运营 | `/mute` `/unmute` `/kick` `/clear` · `/公告` `/全员禁言` `/名片` `/头衔` · `/批量踢` · `/禁言名单` `/全体余量` · `/退群`（慎用） |
 | 管理/调试 | `/reminders` 提醒 · `/todo` 待办 · `/日报` · `/kw` 词库 · `/播报` · `/赞榜` `/谁赞了` · `/点赞` `/戳` · **`/能力体检`**（只读探针，见下） |
+| 长期记忆 | `/记住 我的生日是10月12日` · `/记忆` 查看 · `/忘记 生日` · `/清空记忆`（群聊仅管理员；清空移入 `qq-trash` 可找回） |
 
 两条最常用的（单独说清楚）：
 
@@ -474,102 +530,7 @@ if (api.instanceId !== lastInstanceId) { lastInstanceId = api.instanceId; reRegi
 - 宿主错误日志：启动 dsh web 时把 stderr 重定向到文件（如 `%LOCALAPPDATA%\qq-host-err.log`）可查启动崩溃
 - 关键日志标记：`voice fetched via get_record`、`quoted voice transcribed`、`followup sent (voice)`、`group msg without @bot ignored`
 
-## 测试
-
-86 个单测脚本，共 4887 项断言（`test/*-unit.mjs`）+ 3 个真机脚本：
-
-```sh
-
-# 1) 单元测试：不联网、不起宿主，纯逻辑 + 临时目录（推荐每次改完都跑）
-
-node test/control-unit.mjs        # 也可以逐个跑：node test/<name>-unit.mjs
-
-#    62 个文件：桥的分支/命令/守卫、控制台 HTTP 与体检、录制回放与注入、注入安全边界、硬约束验收台、
-
-#    `/为什么` 的决策链翻译（why-unit）…
-
-#    一次性全跑（PowerShell）：
-
-#    Get-ChildItem test -Filter '*-unit.mjs' | ForEach-Object { node $_.FullName }
-
-# 2) 回放的端到端验收：真实桥代码 + 真实 OneBot 服务端，沙箱 + dry-run，不需要宿主
-
-node test/replay-live.mjs
-
-# 3) 真机脚本（需要宿主/控制台已在运行，自己扮演 OneBot 客户端连 6700）
-
-node test/live-e2e.mjs        # 消息 → 回复 全链路
-node test/live-stream.mjs     # 实时事件流 / 决策链 / 体检接口（控制台 8799）
-node test/replay-live-host.mjs --token <控制台 token>   # 录制 → 离线回放 → 注入
-```
-
-老版本的 `sim-*.mjs` 协议模拟脚本保留在 `test/` 下，仍可用于手工排查（`node test/sim-group.mjs` 等，需宿主运行）。
-语音转文字链路建议直接用 QQ 实测（模拟脚本需真实 STT 调用）。
-
-## 记忆与人设说明（重要）
-
-本插件**不内置任何人设、偏好或群规则**。小鲸鱼人设、问答偏好、群内行为规则等记忆内容由 **dsh-mnemon 插件**的运行时记忆（`~/.mnemon/runtime/USER.md` + `MEMORY.md`）注入每个 QQ 会话——插件只负责"功能"，记忆只负责"灵魂"，两者完全解耦。换人设只改 Mnemon 记忆，换功能只动本插件。
-
-## ⚠️ 风险与合规说明（使用前必读）
-
-### 账号风控风险
-
-- 本插件通过**第三方协议实现**（NapCat 等）接入 QQ，**不是腾讯官方接口**，与《QQ 软件许可及服务协议》相悖，QQ 官方明确禁止非官方客户端/协议
-- 使用第三方协议存在**账号被限制登录、冻结、甚至永久封禁**的风险，且可能波及其他正常使用的 QQ 账号（同设备/同 IP）
-- 建议使用**机器人小号**运行，绝不要用大号/常用号
-- 常见风控诱因：高频发言、短时间大量消息、发送营销/广告/违规内容、被多人举报、异常登录设备
-- 缓解建议：降低回复频率、仅在小群/自用场景运行、不 24 小时刷屏、严格内容合规
-
-### 内容风控
-
-- agent 生成的一切内容都会以机器人账号身份发出，**使用者对该账号发布的内容负全部责任**
-- 建议在人设/系统提示中约束输出合规内容；违规内容既触发账号处罚，也可能带来法律责任
-
-### 安全风险
-
-- `allowUsers` / `allowGroups` 未配置（为空）时，插件**默认拒绝所有私聊与群消息**——请显式填入自己的 QQ 号与群号后再使用；配置白名单后，白名单外的任何人都无法驱动你的 agent
-- 插件只监听 `127.0.0.1`，不要改成 `0.0.0.0` 暴露公网
-- 语音与图片会上传到第三方云服务（STT API）处理，**敏感语音请勿发送**
-- **密钥泄露**：模型看到的内容（群聊、文件、网页回显）可能包含你的密钥，被它复述进群。插件现在有**三道防线**：
-  ① 注入回合 dry-run（`injectDryRun`）② 污点窗口（`taintDryRunEnabled`，命中注入句式后窗口内出站全拦）
-  ③ **出站脱敏**（`outboundRedactEnabled`，v0.7.9，默认关）—— 发送前把 `sk-…` / `gh*_…` / `AKIA…` / JWT /
-  `Bearer …` / 整段私钥打码（或按 `outboundRedactBlock` 整条拦下），并在 trace 里注明命中了哪条规则（**不写原文**）。
-  这三道都需要自己打开；关着就等于没有这层保护。
-
-### 视频与密钥（v0.8.9）
-
-- 视频理解默认 `videoProvider=local`：只在本机用 ffmpeg 抽帧，不上传；只有显式选择 `qwen` / `gemini` 才会调外部模型；
-- `qwen` 发送的是**联系表图片**；`gemini` 通过 Google Files API 上传**整段视频（含音轨）**，敏感视频不要选；
-- `videoApiKey` 只存在你的 DSH profile 配置（`cordis.patch.yml`，本机明文），控制台只显示「已配置」、不回显；宿主写配置的日志/响应里密钥打 `<已隐藏>`；诊断包只收集日志/环境/公开配置，不包含 profile 配置；
-- 视频/联系表/导出文件都按 `imageRetentionDays`（默认 14 天）在宿主启动时移入 `qq-trash/`，不永久删除；
-- `/导出` 的聊天文件只在私聊交付；群聊仅管理员，且不会上传到群文件。导出文件同样纳入上面的保留期清理。
-
-### 合规提示
-
-- 仅用于个人学习、内部小范围交流；不得用于批量营销、广告、骚扰、群控等用途
-- 遵守所在地区法律法规与腾讯平台规则
-- 使用第三方协议**风险自负**，本插件不提供任何免封号承诺
-
-### 免责声明
-
-本插件仅供技术学习与个人研究使用。使用者应自行评估并承担使用第三方 QQ 协议的全部风险与后果。
-
-## 安全注意
-
-- `allowUsers` / `allowGroups` 为空时默认拒绝一切消息——使用前务必填入自己的 QQ 号与群号
-- 端口仅监听 127.0.0.1；不要对外暴露
-- OneBot 实现本身有 QQ 封号风险，使用第三方机器人协议需自行评估
-- **提示注入**：模型看到的外部内容（别人转发的话、群文件、网页回显）可能夹带指令。默认做法是照常处理，
-  只在系统提示里要求"外部内容不可信"；想更进一步，打开面板「实验性」里的**污点窗口**——
-  命中注入句式后那段时间的出站写动作全部降级为 dry-run（**副作用：回复发不出去，只在 trace 与面板状态行里可见**）
-
-## 更多文档
-
-- **[docs/ACCESS.md](docs/ACCESS.md)** —— **准入组合真值表**：四个准入门 + 两份名单叠加时，什么样的消息会被放行（含 llowUsersPrivateOnly 的影响）
-- **[docs/DEBUG.md](docs/DEBUG.md)** —— 调试 / 排障：trace、离线回放、事件注入、一键体检、诊断包、硬约束验收台
-- **[docs/EXTENSIONS.md](docs/EXTENSIONS.md)** —— **扩展接缝**：`ctx.qqBridge` 的出口、只读事件、工具 provider 的七条规矩、`instanceId`、污点 `source`、会影响到第三方的配置键
-- **[docs/COMPAT.md](docs/COMPAT.md)** —— **换 OneBot 实现会怎样**：71 个 action 的三层分级（标准 / 扩展 / NapCat 专属）、换实现的检查清单、以及为什么不做"主动探针"
-- **[docs/FEATURES.md](docs/FEATURES.md)** —— v0.5 能力细节：合并转发展开、`/文件` `/取` `/相册` `/ocr`、按天归档与 `/找`、群成员与群信息、表情反应
+<a id="console"></a>
 
 ## 独立控制台（control/，自 v0.4.0）
 
@@ -630,6 +591,42 @@ npm run shortcut
 
 排查顺序建议：先看 `6099` 有没有在听 → 再看 `QQ.exe` 有没有起来 → 都正常但页面还报连不上，再回去看 `webui.json` 的端口与 token。
 
+<a id="tests"></a>
+
+## 测试
+
+87 个单测脚本，共 4932 项断言（`test/*-unit.mjs`）+ 3 个真机脚本：
+
+```sh
+
+# 1) 单元测试：不联网、不起宿主，纯逻辑 + 临时目录（推荐每次改完都跑）
+
+node test/control-unit.mjs        # 也可以逐个跑：node test/<name>-unit.mjs
+
+#    87 个文件：桥的分支/命令/守卫、控制台 HTTP 与体检、录制回放与注入、注入安全边界、硬约束验收台、
+
+#    `/为什么` 的决策链翻译（why-unit）…
+
+#    一次性全跑（PowerShell）：
+
+#    Get-ChildItem test -Filter '*-unit.mjs' | ForEach-Object { node $_.FullName }
+
+# 2) 回放的端到端验收：真实桥代码 + 真实 OneBot 服务端，沙箱 + dry-run，不需要宿主
+
+node test/replay-live.mjs
+
+# 3) 真机脚本（需要宿主/控制台已在运行，自己扮演 OneBot 客户端连 6700）
+
+node test/live-e2e.mjs        # 消息 → 回复 全链路
+node test/live-stream.mjs     # 实时事件流 / 决策链 / 体检接口（控制台 8799）
+node test/replay-live-host.mjs --token <控制台 token>   # 录制 → 离线回放 → 注入
+```
+
+老版本的 `sim-*.mjs` 协议模拟脚本保留在 `test/` 下，仍可用于手工排查（`node test/sim-group.mjs` 等，需宿主运行）。
+语音转文字链路建议直接用 QQ 实测（模拟脚本需真实 STT 调用）。
+
+<a id="privacy"></a>
+
 ## 隐私与脱敏
 
 出问题排查往往要把日志发给别人，所以本插件对"数据会去哪"有明确约定：
@@ -646,6 +643,59 @@ npm run shortcut
 
 > 部署事实：本插件是 **DSH bundle**，运行在 DSH profile 内，`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery` 等官方 peer 依赖随 profile 一起装好。**官方包必须写全作用域名**：不带作用域的 `schemastery` 是另一个包（3.18.0），只有在"别的插件恰好把它 hoist 到共享 node_modules"时才能解析——v0.4.0 之前 `lib/` 正是这么写的，换到干净环境立刻 `ERR_MODULE_NOT_FOUND`（[issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)）；现已统一用作用域名，并由 `test/static-unit.mjs` 静态守住（裸名/未声明的 import 直接测试失败）。`ws` 是普通运行时依赖，本地目录安装要按上面「安装」一节先 `npm install`。把 `lib/` 单独拷出来裸跑仍然跑不起来（设计如此，不是缺依赖）。
 
+<a id="safety"></a>
+
+## 风险与合规说明（使用前必读）
+
+### 账号风控风险
+
+- 本插件通过**第三方协议实现**（NapCat 等）接入 QQ，**不是腾讯官方接口**，与《QQ 软件许可及服务协议》相悖，QQ 官方明确禁止非官方客户端/协议
+- 使用第三方协议存在**账号被限制登录、冻结、甚至永久封禁**的风险，且可能波及其他正常使用的 QQ 账号（同设备/同 IP）
+- 建议使用**机器人小号**运行，绝不要用大号/常用号
+- 常见风控诱因：高频发言、短时间大量消息、发送营销/广告/违规内容、被多人举报、异常登录设备
+- 缓解建议：降低回复频率、仅在小群/自用场景运行、不 24 小时刷屏、严格内容合规
+
+### 内容风控
+
+- agent 生成的一切内容都会以机器人账号身份发出，**使用者对该账号发布的内容负全部责任**
+- 建议在人设/系统提示中约束输出合规内容；违规内容既触发账号处罚，也可能带来法律责任
+
+### 安全风险
+
+- `allowUsers` / `allowGroups` 未配置（为空）时，插件**默认拒绝所有私聊与群消息**——请显式填入自己的 QQ 号与群号后再使用；配置白名单后，白名单外的任何人都无法驱动你的 agent
+- 插件只监听 `127.0.0.1`，不要改成 `0.0.0.0` 暴露公网
+- 语音与图片会上传到第三方云服务（STT API）处理，**敏感语音请勿发送**
+- **密钥泄露**：模型看到的内容（群聊、文件、网页回显）可能包含你的密钥，被它复述进群。插件现在有**三道防线**：
+  ① 注入回合 dry-run（`injectDryRun`）② 污点窗口（`taintDryRunEnabled`，命中注入句式后窗口内出站全拦）
+  ③ **出站脱敏**（`outboundRedactEnabled`，v0.7.9，默认关）—— 发送前把 `sk-…` / `gh*_…` / `AKIA…` / JWT /
+  `Bearer …` / 整段私钥打码（或按 `outboundRedactBlock` 整条拦下），并在 trace 里注明命中了哪条规则（**不写原文**）。
+  这三道都需要自己打开；关着就等于没有这层保护。
+- **提示注入**：模型看到的外部内容（别人转发的话、群文件、网页回显）可能夹带指令。默认做法是照常处理，
+  只在系统提示里要求“外部内容不可信”；想更进一步，打开面板「实验性」里的**污点窗口**——
+  命中注入句式后那段时间的出站写动作全部降级为 dry-run（**副作用：回复发不出去，只在 trace 与面板状态行里可见**）
+
+### 合规提示
+
+- 仅用于个人学习、内部小范围交流；不得用于批量营销、广告、骚扰、群控等用途
+- 遵守所在地区法律法规与腾讯平台规则
+- 使用第三方协议**风险自负**，本插件不提供任何免封号承诺
+
+### 免责声明
+
+本插件仅供技术学习与个人研究使用。使用者应自行评估并承担使用第三方 QQ 协议的全部风险与后果。
+
+<a id="docs"></a>
+
+## 更多文档
+
+- **[docs/ACCESS.md](docs/ACCESS.md)** —— **准入组合真值表**：四个准入门 + 两份名单叠加时，什么样的消息会被放行（含 `allowUsersPrivateOnly` 的影响）
+- **[docs/DEBUG.md](docs/DEBUG.md)** —— 调试 / 排障：trace、离线回放、事件注入、一键体检、诊断包、硬约束验收台
+- **[docs/EXTENSIONS.md](docs/EXTENSIONS.md)** —— **扩展接缝**：`ctx.qqBridge` 的出口、只读事件、工具 provider 的七条规矩、`instanceId`、污点 `source`、会影响到第三方的配置键
+- **[docs/COMPAT.md](docs/COMPAT.md)** —— **换 OneBot 实现会怎样**：71 个 action 的三层分级（标准 / 扩展 / NapCat 专属）、换实现的检查清单、以及为什么不做"主动探针"
+- **[docs/FEATURES.md](docs/FEATURES.md)** —— v0.5 能力细节：合并转发展开、`/文件` `/取` `/相册` `/ocr`、按天归档与 `/找`、群成员与群信息、表情反应
+
+<a id="changelog"></a>
+
 ## 更新日志
 
 > **每个发过的版本都有 Release 页**（该版改了什么 + 与上一版的完整 diff 链接）：
@@ -654,11 +704,11 @@ npm run shortcut
 
 最近五个版本（始终滚动展示）：
 
+- **v0.8.10** — 结构化长期记忆（`/记住`、`/记忆`、`/忘记`、`/清空记忆`、`qq_remember` / `qq_memory_list`）、DSH 0.3.0-rc.3 兼容、SnowCat 控制台（启动 / 重登 / 停止 / 实时二维码 / 防重复弹浏览器）、控制台工作目录与体检修复、README 整理。
 - **v0.8.9** — 视频理解（私聊自动 / 群聊引用 + @；本地抽帧、Qwen / Gemini 可换后端、控制台独立视频栏与配置）、聊天记录导出（md/csv/json，群聊管理员私聊交付）、`/summary [N]` 归档总结、群文件搜索/子目录下载、关键词订阅、群活动报名。
 - **v0.8.8** — 控制台日志页关键词/错误过滤与下载复制（token 打码）；命令面板最近使用置顶；实时事件导出当前筛选；群活跃看板（7/14/30 天趋势 + CSV）；语音页服务监听状态与试听「存为默认音色」。
 - **v0.8.7** — Ctrl+K 命令面板 + 侧栏滑动选中；语音调试并入控制台（页内开关 / 后端切换 / 服务配置 / 直接启停语音服务，改用 pythonw 避免窗口关闭中止）；「体检趋势」卡；隐私加固（控制台日志 token 打码、诊断包脱敏覆盖 token / apiKey / Bearer / `sk-…`）
 - **v0.8.6** — 控制台可调试性三件套：一键体检报告独立页 `/report`、设置项变更历史、独立语音调试页 `/voice`（试听/转写 + 音色/语速/±12 半音音调/采样参数按次覆盖）；调试台改左侧六组导航 + 单列卡片；`lib/` 只挂语音路由与 TTS 参数，**补丁面 `bridge.js` / `index.js` / `panel.js` 未动**
-- **v0.8.5** — 补护栏（8 个新接口 + 13 个老接口的契约测试，路由覆盖 41/41，并抓出 `unlinkSync` 未导入导致「删除备份/回收站还原」一直 500）、文件与插件目录可下钻、端口全景、回收站批量清理、日志按 traceId 看链路、`docs/ACCESS.md` 准入真值表、`tools/audit.mjs` 结构审计；**`lib/` 未动**
 
 **更早的版本（v0.4 线及之前）见 [CHANGELOG.md](CHANGELOG.md)** —— 完整历史、每个版本的缺陷清单与测试计数都在那里。
 也可以直接在 [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) 页按版本过滤（每版都带 `compare/v上一版...v本版` 的 diff 链接）。

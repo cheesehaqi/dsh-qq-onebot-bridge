@@ -7,9 +7,11 @@
  * to touch (see `assertKillAllowed`).
  */
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import qrcode from 'qrcode-generator'
 import { PORT_LABELS, configWarnings } from './config.mjs'
 import { createTraceTailer, filterEvents, formatChain, groupChains, readRuntime, readTraceFile, summarizeEvents } from './trace.mjs'
 import { formatDiagnose, runDiagnose } from './diagnose.mjs'
@@ -325,6 +327,7 @@ export function publicConfig(config) {
     cwd: config.cwd,
     nodeExe: config.nodeExe,
     dshBin: config.dshBin,
+    dshDesktopApp: config.dshDesktopApp,
     napcatBat: config.napcatBat,
     napcatQr: config.napcatQr,
     ttsBat: config.ttsBat,
@@ -349,12 +352,15 @@ const VOICE_VALUE_LIMITS = {
  * PID can never be killed and a busy port is reported instead of half-started.
  */
 export function createSupervisor(config, deps = {}) {
-  const { exec, spawnImpl, now = () => Date.now() } = deps
+  const { exec, spawnImpl, now = () => Date.now(), fetchImpl = globalThis.fetch } = deps
   const inspectNow = () => inspect({ ports: config.ports, labels: PORT_LABELS, exec })
   let replayer = null   // 每个 supervisor 一份，避免跨实例共享沙箱状态
   let diagnoseCache = null   // { at, value }：体检结果的短时缓存
   let lastReplaySummary = null   // 验收台要看"最近一次回放"的证据
   let lastExportSummary = null   // 验收台要看"最近一次导出"的证据
+  // SnowCat 的 WebUI 登录凭据/二维码短缓存：避免每次刷新都重新登录、撞 loginRate 限流。
+  let snowcatCredential = ''
+  let snowcatQrCache = { at: 0, url: '' }
 
   const portRow = (snapshot, name) => (snapshot.ports ?? []).find((item) => item.name === name)
 
@@ -398,18 +404,34 @@ export function createSupervisor(config, deps = {}) {
       runtime: runtime(),
       hostUrl: extractHostUrl(hostLog),
       hostStartedHint: /dsh web: http:\/\/127\.0\.0\.1/.test(hostLog),
-      qr: qrStatus(config.napcatQr, now(), deps),
+      qr: String(config.protocolImpl ?? '').trim().toLowerCase() === 'snowcat'
+        ? { exists: false, fresh: false, ageSeconds: -1, live: true, path: '', error: '' }
+        : qrStatus(config.napcatQr, now(), deps),
       warnings: configWarnings(config),
       config: publicConfig(config),
     }
   }
 
   async function startHost() {
-    if (!config.nodeExe || !config.dshBin) return { ok: false, reason: '未配置 nodeExe / dshBin，无法启动宿主' }
+    const desktop = String(config.dshDesktopApp ?? '').trim()
+    if (desktop !== '') {
+      if (!fileExists(desktop, deps)) return { ok: false, reason: `DSH 桌面端不存在：${desktop}` }
+    } else if (!config.nodeExe || !config.dshBin) {
+      return { ok: false, reason: '未配置 nodeExe / dshBin，无法启动宿主' }
+    }
     const snapshot = await inspectNow()
     const busy = ['host', 'onebot'].map((name) => portRow(snapshot, name)).filter((row) => row?.listening)
     if (busy.length > 0) {
       return { ok: false, reason: `端口被占用：${busy.map((row) => `${row.port}←${row.process || '未知'}#${row.pid}`).join('、')}`, snapshot }
+    }
+    // DSH 0.3 桌面端（Electron）：直接拉起安装目录里的应用；不再执行旧的 0.2.x CLI bin.js。
+    if (desktop !== '') {
+      try {
+        const { pid } = startDetached({ command: desktop, args: [], cwd: dirname(desktop), spawnImpl })
+        return { ok: true, pid, reason: `已拉起 DSH 桌面端（${desktop}）` }
+      } catch (error) {
+        return { ok: false, reason: `启动失败：${error.message}` }
+      }
     }
     try {
       const { pid } = startDetached({
@@ -566,6 +588,19 @@ export function createSupervisor(config, deps = {}) {
     if (chosen.ok !== true) {
       return { ok: false, reason: chosen.reason.includes('不存在') ? `${chosen.reason}（先杀后启会什么都起不来，已拒绝）` : chosen.reason }
     }
+    // SnowCat 没有 NapCat 的加载器进程；同目录 relogin.bat 自带“先停自己的 6099 进程树、
+    // 再启动”的护栏，绝不能落到下面“找不到加载器就拒绝 / 按 PID 杀”的 NapCat 分支。
+    if (String(config.protocolImpl ?? '').trim().toLowerCase() === 'snowcat') {
+      const reloginBat = join(dirname(chosen.path), 'relogin.bat')
+      if (!fileExists(reloginBat, deps)) return { ok: false, reason: `SnowCat 重新登录脚本不存在：${reloginBat}` }
+      const plan = napcatLaunchCommand(reloginBat, {
+        shimFile: napcatShimFile(), logFile: napcatLogFile(), qrFile: config.napcatQr ?? '',
+      })
+      if (plan.ok !== true) return { ok: false, reason: plan.reason }
+      const outcome = await runNapcatPlan({ plan, chosen })
+      if (outcome.ok !== true) return outcome
+      return { ...outcome, reason: `${outcome.reason}；本次走 SnowCat 的 relogin.bat（只停 SnowCat 自己的进程树，不会碰普通 QQ）` }
+    }
     let loaders = []
     try {
       const snapshot = await status()
@@ -595,7 +630,76 @@ export function createSupervisor(config, deps = {}) {
    * 为什么要显示新鲜度：NapCat 只在 QQ 侧产出新码时镜像一次，过期后文件就不再变化，
    * 光看"文件存在"会误以为还能扫（实测：文件是 8 分钟前的旧码）。
    */
-  function qr({ maxBytes = 512 * 1024 } = {}) {
+  async function snowcatQr({ maxBytes = 512 * 1024 } = {}) {
+    const empty = {
+      ok: true, exists: false, fresh: false, ageSeconds: -1, path: '',
+      staleSeconds: QR_STALE_SECONDS, dataUrl: '', hint: '',
+    }
+    const bat = String(config.napcatBat ?? '')
+    if (bat === '') return { ...empty, hint: '没有配置 SnowCat 启动脚本（napcatBat）' }
+    const base = `http://127.0.0.1:${Number(config.ports?.napcat) || 6099}`
+    let token = ''
+    try {
+      const webuiFile = join(dirname(bat), 'config', 'webui.json')
+      token = String(JSON.parse(String((deps.readFile ?? readFileSync)(webuiFile, 'utf8')))?.token ?? '').trim()
+    } catch { /* 下面按缺 token 报 */ }
+    if (token === '') return { ...empty, hint: '读不到 SnowCat WebUI token（config/webui.json）' }
+    if (typeof fetchImpl !== 'function') return { ...empty, hint: '当前 Node 不提供 fetch' }
+    const timeout = () => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(5000) : undefined)
+    const login = async () => {
+      const hash = createHash('sha256').update(token + '.napcat').digest('hex')
+      const response = await fetchImpl(`${base}/api/auth/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hash }), signal: timeout(),
+      })
+      const data = await response.json().catch(() => ({}))
+      const credential = String(data?.data?.Credential ?? '')
+      if (data?.code !== 0 || credential === '') throw new Error(`WebUI 登录失败：${data?.message ?? '未知错误'}`)
+      snowcatCredential = credential
+      return credential
+    }
+    try {
+      let qrData = null
+      for (let attempt = 0; attempt < 2 && qrData === null; attempt += 1) {
+        if (snowcatCredential === '') await login()
+        const response = await fetchImpl(`${base}/api/QQLogin/GetQQLoginQrcode`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${snowcatCredential}`, 'content-type': 'application/json' },
+          body: '{}', signal: timeout(),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (data?.code === 0 && data?.data?.qrcode) { qrData = data; break }
+        const message = String(data?.message ?? '没有二维码')
+        // 凭据可能在 SnowCat 重启后失效：清掉缓存，下一次循环重新登录一次。
+        if (attempt === 0 && /unauthori[sz]ed|invalid.*credential|expired/i.test(message)) {
+          snowcatCredential = ''
+          continue
+        }
+        if (/logined/i.test(message)) return { ...empty, hint: 'QQ 已登录，无需扫码' }
+        return { ...empty, hint: `SnowCat 取二维码失败：${message}` }
+      }
+      const url = String(qrData?.data?.qrcode ?? '')
+      if (url === '') return { ...empty, hint: 'SnowCat 没有返回二维码' }
+      const code = qrcode(0, 'M')
+      code.addData(url)
+      code.make()
+      const dataUrl = code.createDataURL(6, 4)
+      const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
+      if (image.length > maxBytes) return { ...empty, hint: `二维码图片过大（${image.length} 字节）` }
+      snowcatQrCache = { at: now(), url }
+      return {
+        ok: true, exists: true, fresh: true, ageSeconds: 0, path: '', staleSeconds: QR_STALE_SECONDS,
+        dataUrl, hint: 'SnowCat 当前二维码（实时获取；扫码前请确认页面是刚刷新的）',
+      }
+    } catch (error) {
+      return { ...empty, hint: `连不上 SnowCat WebUI（${base}）：${error?.message ?? error}` }
+    }
+  }
+
+  async function qr({ maxBytes = 512 * 1024 } = {}) {
+    if (String(config.protocolImpl ?? '').trim().toLowerCase() === 'snowcat') {
+      return await snowcatQr({ maxBytes })
+    }
     const file = config.napcatQr ?? ''
     const info = qrStatus(file, now(), deps.stat ? { stat: deps.stat } : undefined)
     const base = { ...info, path: file, staleSeconds: QR_STALE_SECONDS }
@@ -635,6 +739,28 @@ export function createSupervisor(config, deps = {}) {
   }
 
   async function stopNapcat() {
+    // SnowCat 没有 NapCat 的加载器进程；走同目录 stop.bat（内部只结束占用 6099 的
+    // SnowCat 进程树，不会碰普通 QQ），不能落到下面“只认 NapCat 加载器 PID”的分支。
+    if (String(config.protocolImpl ?? '').trim().toLowerCase() === 'snowcat') {
+      const stopBat = String(config.napcatStopBat ?? '').trim()
+        || (config.napcatBat ? join(dirname(config.napcatBat), 'stop.bat') : '')
+      if (!stopBat || !fileExists(stopBat, deps)) {
+        return { ok: false, reason: `SnowCat 停止脚本不存在：${stopBat || '(未配置 napcatBat)'}` }
+      }
+      const result = await run('cmd.exe', ['/c', stopBat], {
+        timeoutMs: 30_000, ...(deps.exec ? { exec: deps.exec } : {}),
+      })
+      const after = await inspectNow()
+      const still = portRow(after, 'napcat')?.listening === true
+      if (still) {
+        const detail = `${result.stderr || result.stdout || result.message || ''}`.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' / ')
+        return {
+          ok: false,
+          reason: `SnowCat 还没停下来（6099 仍在监听）${detail ? `：${detail}` : ''}。可能需要管理员权限；控制台不会按进程名杀 QQ`,
+        }
+      }
+      return { ok: true, reason: '已停止 SnowCat（只结束占用 6099 的 SnowCat 进程树，不动普通 QQ）' }
+    }
     const snapshot = await inspectNow()
     const targets = new Map()
     // 只结束 NapCat 加载器（taskkill /T 会连带它启动的 QQ 子进程）；

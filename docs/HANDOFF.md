@@ -1,4 +1,4 @@
-# dsh-qq-onebot-bridge 交接（2026-11-14，v0.8.9）
+# dsh-qq-onebot-bridge 交接（2026-12-17，v0.8.10）
 
 > 给新会话用：粘在第一条消息里，或让新会话读这个文件。
 
@@ -7,8 +7,11 @@
 ```
 路径    工作区根下的 dsh-qq-onebot-bridge（不进仓库的绝对路径，按你本机实际位置）
 分支    main
-HEAD    v0.8.9 发布提交（用 `git log -1` 看实际哈希）
-版本    0.8.9（tag：v0.8.0 … v0.8.9 都在）
+HEAD    v0.8.10 发布提交（用 `git log -1` 看实际哈希）
+版本    0.8.10（tag：v0.8.0 … v0.8.10 都在）
+本次发布  DSH 0.3.0-rc.3 兼容：`engines.dsh` + 六个 peer 范围加 `^0.3.0-rc.3`，`supportedRuntimeLines` 加 `0.3`；已在 DSH 0.3.0-rc.3 重新加载并验证 `/status`、`/记忆`、agent 回发；
+本次发布  SnowCat 控制台：`qq-control.json` 设 `protocolImpl: snowcat` + `napcatBat` 指向 `...\launcher.bat`；面板重新登录走 `relogin.bat`，不自动弹浏览器；二维码现场从 SnowCat WebUI API 取码生成（不读静态文件）；控制台启动宿主走 `dshDesktopApp`，停止走 `stop.bat`；
+本次发布  结构化长期记忆：每会话 `cwd/qq-longterm-memory/<key>.json`，记录生日/纪念日/偏好/约定/事件/事实；`/记住`、`/记忆`、`/忘记`、`/清空记忆`；agent 工具 `qq_remember`/`qq_memory_list`；新配置 `longTermMemoryEnabled`(true)/`longTermMemoryMaxEntries`(100)/`longTermMemoryInjectCount`(12)/`longTermMemoryInjectChars`(1200)/`longTermMemoryDir`("")；`/new` 不清长期记忆，清空走 `qq-trash`；新增 `lib/longterm-memory.js`、`test/longterm-memory-unit.mjs`；
 本次发布  视频理解 / 聊天导出（md/csv/json）/ `/summary [N]` / 群文件搜索 / 关键词订阅 / 群活动报名；
         隐私/保留：`videoApiKey` 只存 profile、控制台只报已配置、日志/写接口响应打码；视频 `peek-*` 目录与 `qq-exports` 纳入 `imageRetentionDays` 清理（移入 `qq-trash/`）；
         群活动报名：`/报名 活动名` 发起、`/报名` 加入、`/报名列表`、`/取消报名`、`/报名结束`（默认关；发起人或管理员结束）；新增 `lib/signup.js`、`test/signup-unit.mjs`；
@@ -33,7 +36,7 @@ HEAD    v0.8.9 发布提交（用 `git log -1` 看实际哈希）
 
 ```
 node tools/audit.mjs            # 6 项结构体检，退出码 0/1（50 路由全部有测试提到）
-逐套跑 test/*-unit.mjs          # 当前 86 套 / 4887 断言 / 0 失败
+逐套跑 test/*-unit.mjs          # 当前 87 套 / 4925 断言 / 0 失败
 ```
 
 `tools/audit.mjs` 现在查：① 语法 ② 页面元素时序（`$('id')` 必须出现在 `<script>` 之前，动态白名单 6 个）
