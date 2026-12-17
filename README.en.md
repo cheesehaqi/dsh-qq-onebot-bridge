@@ -6,11 +6,42 @@ Current version **v0.8.11** · [Releases](https://github.com/cheesehaqi/dsh-qq-o
 
 ## Contents
 
-- **Getting started**: [Architecture](#architecture) · [Install / uninstall](#install) · [DSH Settings panel](#settings) · [Configuration](#config) · [OneBot setup](#onebot)
+- **Getting started**: [Downloads & links](#links) · [Architecture](#architecture) · [Install / uninstall](#install) · [DSH Settings panel](#settings) · [Configuration](#config) · [OneBot setup](#onebot)
 - **Features**: [Speech-to-text](#stt) · [Video understanding](#video) · [Session grouping](#sessions) · [Face system](#faces) · [Extension seams](#extensions) · [Persona & memory](#memory)
 - **Operations**: [Commands & debugging](#commands) · [Standalone console](#console) · [Tests](#tests) · [Privacy and redaction](#privacy)
 - **Must read**: [Risks & compliance](#safety)
 - **More**: [More docs](#docs) · [Changelog](#changelog)
+
+<a id="links"></a>
+
+## Downloads & links
+
+### This plugin / DSH
+
+- **This plugin**: [Latest release](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases/latest) · [All releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [Source](https://github.com/cheesehaqi/dsh-qq-onebot-bridge) · [Changelog](CHANGELOG.md)
+- **DSH**: [Official site](https://deepseek.com/harness) · [Source](https://github.com/deepseek-ai/deepseek-harness)
+
+<a id="snowcat-download"></a>
+
+### SnowCat download / setup
+
+SnowCat (雪猫) is a community-maintained third-party QQ client (NapCat + SnowLuma). This plugin uses its OneBot v11 compatibility mode for the QQ side.
+
+- [SnowCat project / setup guide](https://github.com/DandanLLab/SnowCatQQ) — the repository is now **archived (read-only)**
+- [Download the SnowCat source ZIP](https://github.com/DandanLLab/SnowCatQQ/archive/refs/heads/main.zip)
+- [SnowCat Releases](https://github.com/DandanLLab/SnowCatQQ/releases) — **v6.0.0 has no binary assets**; it is not a double-click installer
+- [Official QQ download](https://im.qq.com/) — use **QQ 9.9.37-54395**, the version SnowCat targets; do not let QQ auto-update
+- Setup (follow the upstream README): unzip the source → run `release-tools/snowcat-qq-unpack.ps1` against the official QQ installer → run `release-tools/build/snowcat-run.ps1` → open `http://127.0.0.1:6099/webui/`
+
+> SnowCat is archived/read-only; the source ZIP remains downloadable. A newer QQ build may need a wait for SnowCat to catch up.
+> Third-party clients carry QQ account-risk; use a bot alt only. This plugin neither bundles nor redistributes SnowCat binaries.
+
+### OneBot spec / other implementations
+
+- [OneBot 11 spec](https://github.com/botuniverse/onebot-11)
+- [NapCat](https://github.com/NapNeko/NapCatQQ)
+- [LLOneBot / LuckyLilliaBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot)
+- [Lagrange.Core](https://github.com/LagrangeDev/Lagrange.Core)
 
 <a id="architecture"></a>
 
@@ -280,6 +311,8 @@ ws://127.0.0.1:6700/
 ```
 
 Other implementations work the same way (LLOneBot: reverse WebSocket; OpenShamrock: passive WebSocket; go-cqhttp: `ws-reverse`). If `accessToken` is set, use the same token on the OneBot side.
+
+> Using SnowCat? See [SnowCat download / setup](#snowcat-download).
 
 ### Launching NapCat, and what the errors mean (v0.6.5)
 
