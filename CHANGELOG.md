@@ -1,5 +1,9 @@
 # 更新日志 / Changelog
 ## v0.8 系列 —— 结构化长期记忆 / DSH 0.3 兼容 / SnowCat 控制台
+### 未发布 — README 下载与相关链接
+- README 顶部新增「下载与相关链接」：本插件最新 Release / 源码、DSH 官网与源码，**SnowCat 源码 ZIP / Releases / 官方 QQ 下载 / 安装流程**，以及 OneBot 11 标准与其他实现链接；
+- 明确标注 SnowCat 仓库为 archived（只读）、v6.0.0 Releases 没有二进制附件、需匹配 QQ 9.9.37-54395，避免用户找不到安装包；
+- 中文与英文 README 同步，并加入目录锚点。
 ### v0.8.11（2026-12-17）— ws 安全更新
 - 升级 `ws` 到 `^8.23.3`（lock 8.23.3），修复 **GHSA-37g9-w4hg-h9qr / CVE-2026-140009**（high，CVSS 7.5）：恶意对端可发无限 Ping 并停止读取，让自动 Pong 响应缓冲耗尽内存直至 OOM；修复版本 `ws@8.23.0`，本版取最新 `8.23.3`；
 - 重建干净的 `package-lock.json`：移除此前误入的 junction/本机路径条目（`@deepseek-ai/*`、`ws`），现在只有 `ws@8.23.3` 与 `qrcode-generator@2.0.4` 的 registry 条目；

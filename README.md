@@ -6,11 +6,42 @@ QQ ↔ DeepSeek Harness 双向桥插件（独立 bundle）。QQ 消息直接驱�
 
 ## 目录
 
-- **开始使用**：[架构](#architecture) · [安装 / 卸载](#install) · [DSH 设置面板](#settings) · [配置](#config) · [OneBot 配置](#onebot)
+- **开始使用**：[下载与相关链接](#links) · [架构](#architecture) · [安装 / 卸载](#install) · [DSH 设置面板](#settings) · [配置](#config) · [OneBot 配置](#onebot)
 - **功能**：[语音转文字](#stt) · [视频理解](#video) · [会话分组](#sessions) · [表情系统](#faces) · [扩展接缝](#extensions) · [记忆与人设](#memory)
 - **运维**：[命令与调试](#commands) · [独立控制台](#console) · [测试](#tests) · [隐私与脱敏](#privacy)
 - **必读**：[风险与合规](#safety)
 - **其他**：[更多文档](#docs) · [更新日志](#changelog)
+
+<a id="links"></a>
+
+## 下载与相关链接
+
+### 本插件 / DSH
+
+- **本插件**：[最新 Release](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases/latest) · [全部 Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [源码仓库](https://github.com/cheesehaqi/dsh-qq-onebot-bridge) · [更新日志](CHANGELOG.md)
+- **DSH**：[官网](https://deepseek.com/harness) · [源码仓库](https://github.com/deepseek-ai/deepseek-harness)
+
+<a id="snowcat-download"></a>
+
+### SnowCat 下载 / 安装
+
+SnowCat（雪猫）是社区维护的第三方 QQ 客户端（NapCat + SnowLuma 融合）。本项目用它兼容的 OneBot v11 模式作为 QQ 侧实现。
+
+- [SnowCat 项目页 / 使用说明](https://github.com/DandanLLab/SnowCatQQ)（当前仓库为 **archived 只读**）
+- [下载 SnowCat 源码 ZIP](https://github.com/DandanLLab/SnowCatQQ/archive/refs/heads/main.zip)
+- [SnowCat Releases](https://github.com/DandanLLab/SnowCatQQ/releases) —— **v6.0.0 没有二进制附件**，不是双击安装包
+- [官方 QQ 下载](https://im.qq.com/) —— 需要与 SnowCat 适配的 **QQ 9.9.37-54395**；不要让 QQ 自动更新
+- 安装流程（以源码 README 为准）：解压源码 → 用 `release-tools/snowcat-qq-unpack.ps1` 解包官方 QQ 安装包 → 用 `release-tools/build/snowcat-run.ps1` 启动 → 打开 `http://127.0.0.1:6099/webui/`
+
+> SnowCat 仓库已归档（只读），源码 ZIP 仍可下载；QQ 更新后可能需要等适配。
+> 第三方客户端有账号风控风险，请只用小号；本插件不内置、也不分发 SnowCat 二进制。
+
+### OneBot 标准 / 其它实现
+
+- [OneBot 11 标准](https://github.com/botuniverse/onebot-11)
+- [NapCat](https://github.com/NapNeko/NapCatQQ)
+- [LLOneBot / LuckyLilliaBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot)
+- [Lagrange.Core](https://github.com/LagrangeDev/Lagrange.Core)
 
 <a id="architecture"></a>
 
@@ -295,6 +326,8 @@ ws://127.0.0.1:6700/
 ```
 
 其它实现同理（LLOneBot 填反向 WebSocket、OpenShamrock 填被动 WebSocket、go-cqhttp 填 `ws-reverse`）。若本插件配了 `accessToken`，OneBot 端填同一 token。
+
+> 用 SnowCat？见上方 [SnowCat 下载 / 安装](#snowcat-download)。
 
 ### NapCat 一键启动与排障（v0.6.5）
 
