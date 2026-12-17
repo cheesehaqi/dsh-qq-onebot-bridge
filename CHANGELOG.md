@@ -1,5 +1,9 @@
 # 更新日志 / Changelog
 ## v0.8 系列 —— 结构化长期记忆 / DSH 0.3 兼容 / SnowCat 控制台
+### v0.8.11（2026-12-17）— ws 安全更新
+- 升级 `ws` 到 `^8.23.3`（lock 8.23.3），修复 **GHSA-37g9-w4hg-h9qr / CVE-2026-140009**（high，CVSS 7.5）：恶意对端可发无限 Ping 并停止读取，让自动 Pong 响应缓冲耗尽内存直至 OOM；修复版本 `ws@8.23.0`，本版取最新 `8.23.3`；
+- 重建干净的 `package-lock.json`：移除此前误入的 junction/本机路径条目（`@deepseek-ai/*`、`ws`），现在只有 `ws@8.23.3` 与 `qrcode-generator@2.0.4` 的 registry 条目；
+- Dependabot alert #1 将随本版关闭；全量 87 套 / 4932 断言 / 0 失败，audit 通过。
 ### v0.8.10（2026-12-17）— 长期记忆 · DSH 0.3.0-rc.3 · SnowCat 控制台
 
 #### 结构化长期记忆

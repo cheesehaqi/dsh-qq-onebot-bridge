@@ -2,7 +2,7 @@
 
 A bidirectional QQ ↔ DeepSeek Harness bridge plugin (independent bundle). QQ messages drive DSH agent sessions directly, and agent replies are sent back to QQ automatically.
 
-Current version **v0.8.10** · [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [Changelog](CHANGELOG.md)
+Current version **v0.8.11** · [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [Changelog](CHANGELOG.md)
 
 ## Contents
 
@@ -698,11 +698,11 @@ This plugin is provided for technical learning and personal research. Users must
 
 The five most recent versions (always kept rolling):
 
+- **v0.8.11** — security update: `ws` upgraded to `^8.23.3`, fixing GHSA-37g9-w4hg-h9qr / CVE-2026-140009 memory-exhaustion DoS; clean `package-lock.json` rebuilt.
 - **v0.8.10** — structured long-term memory (`/记住`, `/记忆`, `/忘记`, `/清空记忆`, `qq_remember` / `qq_memory_list`), DSH 0.3.0-rc.3 compatibility, SnowCat console (start / relogin / stop / live QR / no repeated browser popups), console working-directory and health fixes, README cleanup.
 - **v0.8.9** — video understanding (private auto / group quote + @; local frames, swappable Qwen / Gemini backend, dedicated console section and config), chat export (md/csv/json; groups deliver to the admin privately), `/summary [N]` archive summaries, group-file search / nested download, keyword watches, activity sign-up.
 - **v0.8.8** — log-page keyword/errors-only filters plus download/copy (tokens masked); recently used command-palette entries pinned; live-event export of the current filter; group activity dashboard (7/14/30-day trend + CSV); voice page shows service listening state and can save a trial's voice as default.
 - **v0.8.7** — Ctrl+K command palette + sliding sidebar selection; the voice lab moves into the console (in-page toggles / backend switch / service config / start-stop, now via pythonw so a closed window cannot abort it); a "health trend" card; privacy hardening (console-log tokens masked, diagnostic bundle masks token / apiKey / Bearer / `sk-…`)
-- **v0.8.6** — debuggability trio for the console: a standalone health-report page `/report`, settings change history, and a standalone voice lab `/voice` (TTS/STT trials plus per-attempt voice / speed / ±12 semitone pitch / sampling overrides); console rebuilt with a six-group sidebar and single-column cards; `lib/` only gains voice routes and TTS parameters — **the patch-surface files `bridge.js` / `index.js` / `panel.js` are untouched**
 
 **Older versions (the v0.4 line and earlier) are in [CHANGELOG.md](CHANGELOG.md)** — the full history, including every release's defect list and test counts.
 You can also filter by version on the [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) page (each entry carries a `compare/v<previous>...v<this>` diff link).

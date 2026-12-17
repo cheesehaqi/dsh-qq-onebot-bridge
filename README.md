@@ -2,7 +2,7 @@
 
 QQ ↔ DeepSeek Harness 双向桥插件（独立 bundle）。QQ 消息直接驱动 DSH agent 会话，agent 回复自动发回 QQ。
 
-当前版本 **v0.8.10** · [发布记录（Releases）](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [更新日志](CHANGELOG.md)
+当前版本 **v0.8.11** · [发布记录（Releases）](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [更新日志](CHANGELOG.md)
 
 ## 目录
 
@@ -704,11 +704,11 @@ node test/replay-live-host.mjs --token <控制台 token>   # 录制 → 离线�
 
 最近五个版本（始终滚动展示）：
 
+- **v0.8.11** — 安全更新：`ws` 升级到 `^8.23.3`，修复 GHSA-37g9-w4hg-h9qr / CVE-2026-140009 的内存耗尽 DoS；重建干净的 `package-lock.json`。
 - **v0.8.10** — 结构化长期记忆（`/记住`、`/记忆`、`/忘记`、`/清空记忆`、`qq_remember` / `qq_memory_list`）、DSH 0.3.0-rc.3 兼容、SnowCat 控制台（启动 / 重登 / 停止 / 实时二维码 / 防重复弹浏览器）、控制台工作目录与体检修复、README 整理。
 - **v0.8.9** — 视频理解（私聊自动 / 群聊引用 + @；本地抽帧、Qwen / Gemini 可换后端、控制台独立视频栏与配置）、聊天记录导出（md/csv/json，群聊管理员私聊交付）、`/summary [N]` 归档总结、群文件搜索/子目录下载、关键词订阅、群活动报名。
 - **v0.8.8** — 控制台日志页关键词/错误过滤与下载复制（token 打码）；命令面板最近使用置顶；实时事件导出当前筛选；群活跃看板（7/14/30 天趋势 + CSV）；语音页服务监听状态与试听「存为默认音色」。
 - **v0.8.7** — Ctrl+K 命令面板 + 侧栏滑动选中；语音调试并入控制台（页内开关 / 后端切换 / 服务配置 / 直接启停语音服务，改用 pythonw 避免窗口关闭中止）；「体检趋势」卡；隐私加固（控制台日志 token 打码、诊断包脱敏覆盖 token / apiKey / Bearer / `sk-…`）
-- **v0.8.6** — 控制台可调试性三件套：一键体检报告独立页 `/report`、设置项变更历史、独立语音调试页 `/voice`（试听/转写 + 音色/语速/±12 半音音调/采样参数按次覆盖）；调试台改左侧六组导航 + 单列卡片；`lib/` 只挂语音路由与 TTS 参数，**补丁面 `bridge.js` / `index.js` / `panel.js` 未动**
 
 **更早的版本（v0.4 线及之前）见 [CHANGELOG.md](CHANGELOG.md)** —— 完整历史、每个版本的缺陷清单与测试计数都在那里。
 也可以直接在 [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) 页按版本过滤（每版都带 `compare/v上一版...v本版` 的 diff 链接）。
