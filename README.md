@@ -236,7 +236,7 @@ profile 的 `cordis.patch.yml` 覆盖 `id: dsh-qq-onebot-bridge` 的 config（�
 | `memoryMaxEntries` | `30` | 每个会话保留的对话条数上限 |
 | `longTermMemoryEnabled` | `true` | 每会话结构化长期记忆（生日/纪念日/偏好/约定），存 `cwd/qq-longterm-memory/`；`/记住`、`/记忆`、`/忘记`、`/清空记忆`，agent 也可用 `qq_remember` 保存 |
 | `longTermMemoryMaxEntries` | `100` | 每个会话最多保留多少条长期记忆（满了优先淘汰低重要性/旧条目） |
-| `longTermMemoryInjectCount` | `12` | 每次新会话最多注入多少条长期记忆到系统提示 |
+| `longTermMemoryInjectCount` | `12` | 每次新建/恢复会话时最多注入多少条长期记忆到系统提示（**不是每条回复重新选**） |
 | `longTermMemoryInjectChars` | `1200` | 长期记忆注入的字符预算 |
 | `longTermMemoryDir` | `''` | 长期记忆目录（空=`cwd/qq-longterm-memory`） |
 | `rateLimitEnabled` | `false` | 回复限流开关（默认关闭）；开启后每会话窗口内最多回复 `rateLimitMaxReplies` 条 |
@@ -524,7 +524,7 @@ if (api.instanceId !== lastInstanceId) { lastInstanceId = api.instanceId; reRegi
 - 存 `cwd/qq-longterm-memory/<chatKey>.json`，按群/私聊隔离；
 - 记录生日、纪念日、偏好、约定、一次性事件和普通事实；
 - 日期支持 `YYYY-MM-DD`（一次性）和 `MM-DD`（每年重复），生日/纪念日自动按年度处理；
-- 每次新建/恢复会话时，只注入最多 `longTermMemoryInjectCount` 条、总字数不超过 `longTermMemoryInjectChars` 的记忆；生日/纪念日临近的排在前面，并带“还有 N 天”；
+- 每次新建/恢复会话时，在会话 setup 阶段只注入最多 `longTermMemoryInjectCount` 条、总字数不超过 `longTermMemoryInjectChars` 的记忆；**不是每条回复重新挑选**——已建立的会话不会因之后新增记忆而改写本轮注入，下一次新建/恢复才生效；生日/纪念日临近的排在前面，并带“还有 N 天”；
 - 用户可用 `/记住 …`、`/记忆`、`/忘记 …`、`/清空记忆`；agent 可用 `qq_remember` / `qq_memory_list` 工具；
 - `/new` 只清当前短期会话和 `qq-memory`，**不清长期记忆**；清空长期记忆走 `/清空记忆`，文件移入 `qq-trash` 而不是永久删除；
 - 群聊里普通成员只能删自己记的条目，管理员可删全群；长期记忆按聊天隔离，不跨群共享。

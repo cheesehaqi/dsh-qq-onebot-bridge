@@ -221,7 +221,7 @@ Override `id: dsh-qq-onebot-bridge` config in the profile's `cordis.patch.yml` (
 | `memoryMaxEntries` | `30` | Max conversation lines kept per chat |
 | `longTermMemoryEnabled` | `true` | Per-chat structured long-term memory (birthdays, anniversaries, preferences, promises) in `cwd/qq-longterm-memory/`; `/记住`, `/记忆`, `/忘记`, `/清空记忆`, plus `qq_remember` for the agent |
 | `longTermMemoryMaxEntries` | `100` | Max structured memories kept per chat (low-importance/oldest are evicted first) |
-| `longTermMemoryInjectCount` | `12` | Max long-term memories injected into the session system prompt |
+| `longTermMemoryInjectCount` | `12` | Max long-term memories injected at session creation/resume (**not re-selected per reply**) |
 | `longTermMemoryInjectChars` | `1200` | Character budget for the injected long-term memory block |
 | `longTermMemoryDir` | `''` | Long-term memory directory (empty = `cwd/qq-longterm-memory`) |
 | `rateLimitEnabled` | `false` | Outbound reply rate limiting (off by default); when on, each chat gets at most `rateLimitMaxReplies` replies per window |
@@ -521,7 +521,7 @@ On top of the full DSH session, the 30-line rolling window, the searchable archi
 - `cwd/qq-longterm-memory/<chatKey>.json`, isolated per group/private chat;
 - birthdays, anniversaries, preferences, promises, one-off events and plain facts;
 - dates accept `YYYY-MM-DD` (one-off) and `MM-DD` (annual); birthdays/anniversaries are annual automatically;
-- at session start it injects at most `longTermMemoryInjectCount` entries / `longTermMemoryInjectChars` characters; near dates rank first and show “N days left”;
+- at session creation/resume setup it injects at most `longTermMemoryInjectCount` entries / `longTermMemoryInjectChars` characters; **it is not re-selected per reply** — an existing session is not rewritten by memories added later; the next creation/resume picks them up; near dates rank first and show “N days left”;
 - users can use `/记住 …`, `/记忆`, `/忘记 …`, `/清空记忆`; the agent can use `qq_remember` / `qq_memory_list`;
 - `/new` clears only the session and rolling `qq-memory`, not long-term memory; `/清空记忆` moves the file to `qq-trash` instead of deleting it;
 - in groups, regular members can delete only entries they created; admins can delete the chat's entries. Memory is never shared across chats.
