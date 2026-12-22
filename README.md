@@ -726,6 +726,7 @@ node test/replay-live-host.mjs --token <控制台 token>   # 录制 → 离线�
 - **[docs/EXTENSIONS.md](docs/EXTENSIONS.md)** —— **扩展接缝**：`ctx.qqBridge` 的出口、只读事件、工具 provider 的七条规矩、`instanceId`、污点 `source`、会影响到第三方的配置键
 - **[docs/COMPAT.md](docs/COMPAT.md)** —— **换 OneBot 实现会怎样**：71 个 action 的三层分级（标准 / 扩展 / NapCat 专属）、换实现的检查清单、以及为什么不做"主动探针"
 - **[docs/FEATURES.md](docs/FEATURES.md)** —— v0.5 能力细节：合并转发展开、`/文件` `/取` `/相册` `/ocr`、按天归档与 `/找`、群成员与群信息、表情反应
+- **[docs/design/0.9.0-group-overrides.md](docs/design/0.9.0-group-overrides.md)** —— **v0.9.0「入乡随俗」设计稿（Draft，待评审）**：按群覆盖聊天行为与保存前回放预览
 
 <a id="changelog"></a>
 

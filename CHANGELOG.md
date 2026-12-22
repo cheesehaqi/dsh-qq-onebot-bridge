@@ -1,5 +1,8 @@
 # 更新日志 / Changelog
 ## v0.8 系列 —— 结构化长期记忆 / DSH 0.3 兼容 / SnowCat 控制台
+### 未发布 — v0.9.0「入乡随俗」设计稿
+- 新增 `docs/design/0.9.0-group-overrides.md`（Draft）：按群覆盖 `replyOnlyWhenMentioned` / 静默时段 / `quoteReplyEnabled`，含数据模型、优先级、控制台读写、保存前回放预览、验收与开放问题；
+- 仅设计稿，尚未实现功能；不 bump 版本、不打 tag。
 ### 未发布 — README 下载与相关链接
 - README 顶部新增「下载与相关链接」：本插件最新 Release / 源码、DSH 官网与源码，**SnowCat 源码 ZIP / Releases / 官方 QQ 下载 / 安装流程**，以及 OneBot 11 标准与其他实现链接；
 - 明确标注 SnowCat 仓库为 archived（只读）、v6.0.0 Releases 没有二进制附件、需匹配 QQ 9.9.37-54395，避免用户找不到安装包；

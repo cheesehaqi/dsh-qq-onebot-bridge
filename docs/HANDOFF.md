@@ -7,8 +7,9 @@
 ```
 路径    工作区根下的 dsh-qq-onebot-bridge（不进仓库的绝对路径，按你本机实际位置）
 分支    main
-HEAD    v0.8.11 发布提交（用 `git log -1` 看实际哈希）
+HEAD    main 当前提交（用 `git log -1` 看实际哈希；v0.8.11 后还有文档提交）
 版本    0.8.11（tag：v0.8.0 … v0.8.11 都在）
+历史    2026-12-22 重写了 Git 历史以清除旧测试中的机器人 QQ 号；v0.8.0–v0.8.11 的 commit/tag hash 已全部更新并强制推送。旧 clone 需重新拉取；旧 SHA 仍可能被 GitHub 缓存，需向 GitHub Support 申请彻底清理。
 本次发布  DSH 0.3.0-rc.3 兼容：`engines.dsh` + 六个 peer 范围加 `^0.3.0-rc.3`，`supportedRuntimeLines` 加 `0.3`；已在 DSH 0.3.0-rc.3 重新加载并验证 `/status`、`/记忆`、agent 回发；
 本次发布  SnowCat 控制台：`qq-control.json` 设 `protocolImpl: snowcat` + `napcatBat` 指向 `...\launcher.bat`；面板重新登录走 `relogin.bat`，不自动弹浏览器；二维码现场从 SnowCat WebUI API 取码生成（不读静态文件）；控制台启动宿主走 `dshDesktopApp`，停止走 `stop.bat`；
 本次发布  结构化长期记忆：每会话 `cwd/qq-longterm-memory/<key>.json`，记录生日/纪念日/偏好/约定/事件/事实；`/记住`、`/记忆`、`/忘记`、`/清空记忆`；agent 工具 `qq_remember`/`qq_memory_list`；新配置 `longTermMemoryEnabled`(true)/`longTermMemoryMaxEntries`(100)/`longTermMemoryInjectCount`(12)/`longTermMemoryInjectChars`(1200)/`longTermMemoryDir`("")；`/new` 不清长期记忆，清空走 `qq-trash`；新增 `lib/longterm-memory.js`、`test/longterm-memory-unit.mjs`；
