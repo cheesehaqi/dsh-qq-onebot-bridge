@@ -1,6 +1,6 @@
 /** Stage A unit tests: group override model, validation, sources, changes, lock, backup and recovery. */
 import {
-  mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
+  mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync,
   utimesSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -34,6 +34,11 @@ function generator() {
 const nextGeneration = generator()
 function storeAt(d, extra = {}) {
   return new GroupOverrideStore({ file: join(d, 'qq-group-overrides.json'), now: fixedNow, makeGeneration: nextGeneration, ...extra })
+}
+function confirmedRestore(store, options = {}) {
+  const challenge = store.issueRecoveryConfirmation({ source: options.source })
+  if (!challenge.ok) return challenge
+  return store.restore({ ...options, confirmationId: challenge.confirmationId })
 }
 function readMain(d) {
   return JSON.parse(readFileSync(join(d, 'qq-group-overrides.json'), 'utf8'))
@@ -216,8 +221,14 @@ check('排他锁占用时普通保存失败', locked.ok === false && locked.code
 const lockedRestore = s2.restore({ source: 'backup', generation: s2first.generation, revision: 2 })
 check('排他锁占用时恢复也失败', lockedRestore.ok === false && lockedRestore.code === 'lock-busy' && readMain(d2).revision === 2)
 utimesSync(lockFile, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
-const staleOk = s2.saveChange({ groupId: '100000001', generation: s2first.generation, revision: 2, set: { quoteReplyEnabled: false } })
-check('陈旧锁可被清理后保存', staleOk.ok === true && readMain(d2).revision === 3 && !readdirSync(d2).some((n) => n.endsWith('.lock')))
+const staleBlocked = s2.saveChange({ groupId: '100000001', generation: s2first.generation, revision: 2, set: { quoteReplyEnabled: false } })
+check('过期锁不会被自动回收（拒绝写入且锁保持原样）', staleBlocked.ok === false && staleBlocked.code === 'lock-busy' &&
+  readMain(d2).revision === 2 && readFileSync(lockFile, 'utf8').includes('other'))
+const staleRestoreBlocked = s2.restore({ source: 'backup', generation: s2first.generation, revision: 2 })
+check('过期锁同样阻挡恢复', staleRestoreBlocked.ok === false && staleRestoreBlocked.code === 'lock-busy' && readMain(d2).revision === 2)
+unlinkSync(lockFile) // 人工确认没有写入者后，才由操作者移除遗留锁
+const afterManualUnlock = s2.saveChange({ groupId: '100000001', generation: s2first.generation, revision: 2, set: { quoteReplyEnabled: false } })
+check('人工移除遗留锁后可继续保存', afterManualUnlock.ok === true && readMain(d2).revision === 3)
 
 // stale credential after save
 const stale = s2.saveChange({ groupId: '100000001', generation: s2first.generation, revision: 1, set: { quoteReplyEnabled: true } })
@@ -241,8 +252,10 @@ check('丢失后普通保存被拒且不重建文件', s4save.ok === false && s4
   !readdirSync(d4).some((n) => n === 'qq-group-overrides.json'))
 const s4restoreNoForce = s4.restore({ source: 'backup', generation: s4a.generation, revision: 3 })
 check('主文件缺失正式恢复需显式 force', s4restoreNoForce.ok === false && s4restoreNoForce.code === 'recovery-confirmation-required')
+const s4forceOnly = s4.restore({ source: 'backup', force: true })
+check('仅 force:true 不再足以授权故障恢复', s4forceOnly.ok === false && s4forceOnly.code === 'recovery-confirmation-required')
 const oldGen4 = s4a.generation
-const s4restore = s4.restore({ source: 'backup', force: true, generation: oldGen4, revision: 3 })
+const s4restore = confirmedRestore(s4, { source: 'backup' })
 check('主文件缺失正式恢复成功并轮换代次', s4restore.ok === true && s4restore.generation !== oldGen4 && s4restore.revision === 1 &&
   readMain(d4).generation === s4restore.generation && readMain(d4).revision === 1)
 const s4old = s4.saveChange({ groupId: '100000001', generation: oldGen4, revision: 3, set: { replyOnlyWhenMentioned: true } })
@@ -264,7 +277,7 @@ check('冷启动缺失主文件时临时读取备份', s5state.source === 'backu
 check('临时备份加载不创建主文件', !readdirSync(d5).some((n) => n === 'qq-group-overrides.json'))
 const s5save = s5cold.saveChange({ groupId: '100000001', generation: s5a.generation, revision: 1, set: { quoteReplyEnabled: false } })
 check('备份临时加载期间普通保存被拒', s5save.ok === false && s5save.code === 'recovery-required')
-const s5restore = s5cold.restore({ source: 'backup', force: true, generation: s5a.generation, revision: 1 })
+const s5restore = confirmedRestore(s5cold, { source: 'backup' })
 check('从备份正式恢复轮换代次且 revision=1', s5restore.ok === true && s5restore.revision === 1 && s5restore.generation !== s5a.generation && readMain(d5).revision === 1)
 const s5old = s5cold.saveChange({ groupId: '100000001', generation: s5a.generation, revision: 1, set: { quoteReplyEnabled: false } })
 check('缺失恢复后旧凭据失效', s5old.ok === false && s5old.status === 409)
@@ -285,7 +298,7 @@ const s6save = s6.saveChange({ groupId: '100000001', generation: s6a.generation,
 check('损坏期间普通保存被拒且不覆盖原件', s6save.ok === false && s6save.code === 'recovery-required' &&
   readFileSync(join(d6, 'qq-group-overrides.json'), 'utf8') === '{broken json' &&
   readFileSync(join(d6, 'qq-group-overrides.json.bak'), 'utf8') === s6goodBackup)
-const s6restore = s6.restore({ source: 'backup', force: true, generation: s6a.generation, revision: 3 })
+const s6restore = confirmedRestore(s6, { source: 'backup' })
 check('损坏主文件正式恢复成功', s6restore.ok === true && s6restore.revision === 1 && s6restore.generation !== s6a.generation && s6restore.restoredFrom === 'backup')
 check('损坏原件进入 qq-trash 而非永久删除', (() => {
   const trash = readdirSync(join(d6, 'qq-trash'))
@@ -304,7 +317,7 @@ writeFileSync(join(d7, 'qq-group-overrides.json'), 'not json', 'utf8')
 const s7cold = storeAt(d7)
 const s7state = s7cold.readState()
 check('冷启动损坏时临时加载合法备份', s7state.source === 'backup-temp' && s7state.document.revision === 1 && readdirSync(d7).some((n) => n === 'qq-group-overrides.json'))
-const s7restore = s7cold.restore({ source: 'backup', force: true })
+const s7restore = confirmedRestore(s7cold, { source: 'backup' })
 check('冷启动损坏正式恢复并隔离损坏原件', s7restore.ok === true && s7restore.quarantined !== '' &&
   readdirSync(join(d7, 'qq-trash')).length === 1 && readFileSync(join(d7, 'qq-trash', readdirSync(join(d7, 'qq-trash'))[0]), 'utf8') === 'not json')
 check('损坏恢复后主文件合法且新代次', readMain(d7).revision === 1 && readMain(d7).generation === s7restore.generation && s7restore.generation !== s7a.generation)
@@ -316,7 +329,7 @@ mkdirSync(d8, { recursive: true })
 writeFileSync(join(d8, 'qq-group-overrides.json'), 'garbage', 'utf8')
 const s8bad = s8.readState()
 check('无合法备份时冷启动损坏回退空值并告警', s8bad.source === 'none-invalid' && s8bad.document === null && s8bad.recoveryPending === true && s8bad.loadError !== '')
-const s8restore = s8.restore({ source: 'empty', force: true })
+const s8restore = confirmedRestore(s8, { source: 'empty' })
 check('无备份可显式空恢复并保留损坏原件', s8restore.ok === true && readMain(d8).groups && Object.keys(readMain(d8).groups).length === 0 &&
   s8restore.quarantined !== '' && readdirSync(join(d8, 'qq-trash')).length === 1)
 const s8save = s8.saveChange({ groupId: '100000001', generation: s8restore.generation, revision: 1, set: { quoteReplyEnabled: true } })
@@ -342,8 +355,8 @@ writeFileSync(join(d10, 'qq-group-overrides.json'), 'bad main', 'utf8')
 writeFileSync(join(d10, 'qq-group-overrides.json.bak'), 'bad backup', 'utf8')
 const s10bad = s10.readState()
 check('主/备均损坏时标记 none-invalid', s10bad.source === 'none-invalid' && s10bad.recoveryPending === true)
-const s10restore = s10.restore({ source: 'backup', force: true })
-check('无合法备份时拒绝备份恢复', s10restore.ok === false && s10restore.code === 'backup-invalid' && readFileSync(join(d10, 'qq-group-overrides.json'), 'utf8') === 'bad main')
+const s10challenge = s10.issueRecoveryConfirmation({ source: 'backup' })
+check('无合法备份时拒绝备份恢复确认', s10challenge.ok === false && s10challenge.code === 'backup-invalid' && readFileSync(join(d10, 'qq-group-overrides.json'), 'utf8') === 'bad main')
 
 // file-too-large input
 const d11 = dir()
@@ -360,6 +373,107 @@ const s12state = s12.readState()
 check('主文件缺失但备份损坏时告警并需恢复', s12state.source === 'none-invalid' && s12state.recoveryPending === true && s12state.loadError !== '')
 const s12save = s12.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
 check('主文件缺失且备份损坏时普通首次保存被拒', s12save.ok === false && s12save.code === 'recovery-required' && !readdirSync(d12).some((n) => n === 'qq-group-overrides.json'))
+
+// ---------------------------------------------------------------- limits
+section('limits: group count, quiet segments, revision overflow')
+const groups500 = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [String(100000000 + i), { quoteReplyEnabled: true }]))
+const doc500 = { version: 1, generation: 'g500', revision: 1, groups: groups500 }
+const preview501 = previewGroupChange({}, doc500, { groupId: '100000501', generation: 'g500', revision: 1, set: { replyOnlyWhenMentioned: true } })
+check('预览第 501 群也被 400 拒绝', preview501.ok === false && preview501.code === 'invalid-change' && String(preview501.reason).includes('500'))
+const apply501 = applyGroupChange(doc500, { groupId: '100000501', generation: 'g500', revision: 1, set: { replyOnlyWhenMentioned: true } })
+check('纯 apply 第 501 群同样拒绝', apply501.ok === false && apply501.code === 'invalid-change')
+const d16 = dir()
+writeFileSync(join(d16, 'qq-group-overrides.json'), JSON.stringify(doc500), 'utf8')
+const s16 = storeAt(d16)
+const save501 = s16.saveChange({ groupId: '100000501', generation: 'g500', revision: 1, set: { replyOnlyWhenMentioned: true } })
+check('保存第 501 群返回 400 且文件不变', save501.ok === false && save501.status === 400 && readMain(d16).revision === 1 &&
+  Object.keys(readMain(d16).groups).length === 500)
+
+const maxRevision = Number.MAX_SAFE_INTEGER
+const maxDoc = { version: 1, generation: 'gmax', revision: maxRevision, groups: { 100000001: { quoteReplyEnabled: true } } }
+const overflow = applyGroupChange(maxDoc, { groupId: '100000001', generation: 'gmax', revision: maxRevision, set: { replyOnlyWhenMentioned: true } })
+check('revision 最大时拒绝递增溢出', overflow.ok === false && overflow.code === 'invalid-change' && String(overflow.reason).includes('revision'))
+const maxNoop = applyGroupChange(maxDoc, { groupId: '100000001', generation: 'gmax', revision: maxRevision, set: { quoteReplyEnabled: true } })
+check('最大 revision 下无变化仍为 no-op', maxNoop.ok === true && maxNoop.changed === false)
+const d17 = dir()
+writeFileSync(join(d17, 'qq-group-overrides.json'), JSON.stringify(maxDoc), 'utf8')
+const s17 = storeAt(d17)
+const overflowSave = s17.saveChange({ groupId: '100000001', generation: 'gmax', revision: maxRevision, set: { replyOnlyWhenMentioned: true } })
+check('revision 溢出在写入前返回 400', overflowSave.ok === false && overflowSave.status === 400 && readMain(d17).revision === maxRevision)
+
+// ---------------------------------------------------------------- A-2 restore failure keeps backup intact
+section('A-2: failed main replacement does not replace target backup')
+const d18 = dir()
+const main18 = join(d18, 'qq-group-overrides.json')
+const backup18 = `${main18}.bak`
+const s18setup = storeAt(d18)
+const s18a = s18setup.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+const s18b = s18setup.saveChange({ groupId: '100000001', generation: s18a.generation, revision: 1, set: { quoteReplyEnabled: false } })
+const main18Before = readFileSync(main18)
+const backup18Before = readFileSync(backup18)
+let failMainRename = true
+const s18 = new GroupOverrideStore({
+  file: main18, now: fixedNow, makeGeneration: nextGeneration,
+  renameFile: (from, to) => {
+    if (failMainRename && to === main18) throw new Error('simulated EPERM on main replacement')
+    return renameSync(from, to)
+  },
+})
+const failed18 = s18.restore({ source: 'backup', generation: s18a.generation, revision: 2 })
+check('恢复：主文件替换失败返回 recovery-failed', failed18.ok === false && failed18.code === 'recovery-failed' && failed18.status === 500)
+check('恢复：失败后主文件逐字节不变，目标备份逐字节不变', readFileSync(main18).equals(main18Before) && readFileSync(backup18).equals(backup18Before))
+failMainRename = false
+const retry18 = s18.restore({ source: 'backup', generation: s18a.generation, revision: 2 })
+check('恢复：解除占用后重试恢复第一次选中的备份内容', retry18.ok === true &&
+  readMain(d18).groups['100000001'].quoteReplyEnabled === true && retry18.revision === 1)
+
+// ---------------------------------------------------------------- A-3 recovery confirmation is single-use and fault/backup-bound
+section('A-3: old recovery confirmation cannot be replayed across faults')
+const d19 = dir()
+const s19 = storeAt(d19)
+const s19a = s19.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+const s19b = s19.saveChange({ groupId: '100000001', generation: s19a.generation, revision: 1, set: { quoteReplyEnabled: false } })
+const main19 = join(d19, 'qq-group-overrides.json')
+const backup19 = `${main19}.bak`
+writeFileSync(main19, 'corrupt-1', 'utf8')
+const challenge19 = s19.issueRecoveryConfirmation({ source: 'backup' })
+check('损坏时可取得绑定本次故障的恢复确认', challenge19.ok === true && Boolean(challenge19.confirmationId))
+const restore19 = s19.restore({ source: 'backup', confirmationId: challenge19.confirmationId })
+check('第一次确认恢复为“引用开”', restore19.ok === true && readMain(d19).groups['100000001'].quoteReplyEnabled === true && restore19.revision === 1)
+const oldRequest19 = { source: 'backup', confirmationId: challenge19.confirmationId }
+const replayHealthy19 = s19.restore(oldRequest19)
+check('健康主文件重放旧确认返回 409', replayHealthy19.ok === false && replayHealthy19.status === 409)
+const s19newGen = restore19.generation
+const s19save1 = s19.saveChange({ groupId: '100000001', generation: s19newGen, revision: 1, set: { quoteReplyEnabled: false } })
+const s19save2 = s19.saveChange({ groupId: '100000001', generation: s19newGen, revision: 2, set: { quietHoursEnabled: true } })
+unlinkSync(main19)
+const backup19BeforeReplay = readFileSync(backup19)
+const replayMissing19 = s19.restore(oldRequest19)
+check('主文件再次消失后重放旧确认返回 409，不恢复旧备份', replayMissing19.ok === false && replayMissing19.status === 409 &&
+  readFileSync(backup19).equals(backup19BeforeReplay))
+const oldRequestNoId19 = s19.restore({ source: 'backup', force: true })
+check('缺失主文件时仅 force 仍被拒', oldRequestNoId19.ok === false && oldRequestNoId19.code === 'recovery-confirmation-required')
+const challenge19b = s19.issueRecoveryConfirmation({ source: 'backup' })
+const restore19b = s19.restore({ source: 'backup', confirmationId: challenge19b.confirmationId })
+check('新故障重新确认后按新备份恢复', restore19b.ok === true && readMain(d19).groups['100000001'].quoteReplyEnabled === false)
+
+// backup changes after challenge -> stale 409, then a fresh confirmation works
+const d20 = dir()
+const s20 = storeAt(d20)
+const s20a = s20.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+const s20b = s20.saveChange({ groupId: '100000001', generation: s20a.generation, revision: 1, set: { quoteReplyEnabled: false } })
+const main20 = join(d20, 'qq-group-overrides.json')
+const backup20 = `${main20}.bak`
+writeFileSync(main20, 'corrupt-20', 'utf8')
+const challenge20 = s20.issueRecoveryConfirmation({ source: 'backup' })
+const changedBackup = { version: 1, generation: 'g-backup-changed', revision: 7, groups: { 100000001: { quoteReplyEnabled: true, quietHoursEnabled: true } } }
+writeFileSync(backup20, JSON.stringify(changedBackup), 'utf8')
+const staleBackupRestore = s20.restore({ source: 'backup', confirmationId: challenge20.confirmationId })
+check('确认后备份变化 → 旧确认 409 且不写主文件', staleBackupRestore.ok === false && staleBackupRestore.status === 409 &&
+  staleBackupRestore.code === 'recovery-confirmation-stale' && readFileSync(main20, 'utf8') === 'corrupt-20')
+const challenge20b = s20.issueRecoveryConfirmation({ source: 'backup' })
+const restore20b = s20.restore({ source: 'backup', confirmationId: challenge20b.confirmationId })
+check('重新确认后按变化后的备份恢复', restore20b.ok === true && readMain(d20).groups['100000001'].quietHoursEnabled === true)
 
 // ---------------------------------------------------------------- cleanup
 for (const d of tempDirs) rmSync(d, { recursive: true, force: true })
