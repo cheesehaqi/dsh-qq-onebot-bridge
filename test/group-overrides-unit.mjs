@@ -475,6 +475,106 @@ const challenge20b = s20.issueRecoveryConfirmation({ source: 'backup' })
 const restore20b = s20.restore({ source: 'backup', confirmationId: challenge20b.confirmationId })
 check('重新确认后按变化后的备份恢复', restore20b.ok === true && readMain(d20).groups['100000001'].quietHoursEnabled === true)
 
+// Shared recovery epoch: a second Store instance's successful restore invalidates the first instance's pending challenge.
+section('A-3 shared recovery epoch across Store instances')
+function setupPair() {
+  const d = dir()
+  const a = storeAt(d)
+  const b = storeAt(d)
+  const v1 = a.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  const v2 = a.saveChange({ groupId: '100000001', generation: v1.generation, revision: 1, set: { quoteReplyEnabled: false } })
+  const main = join(d, 'qq-group-overrides.json')
+  const backup = `${main}.bak`
+  const bak = readFileSync(backup)
+  unlinkSync(main)
+  const old = a.issueRecoveryConfirmation({ source: 'empty' })
+  const fresh = b.issueRecoveryConfirmation({ source: 'backup' })
+  const healed = b.restore({ source: 'backup', confirmationId: fresh.confirmationId })
+  return { d, a, b, main, backup, bak, old, healed }
+}
+{
+  const q = setupPair()
+  check('双实例：B 以备份恢复成功', q.healed.ok === true)
+  unlinkSync(q.main) // A has not read the healed main file
+  const result = q.a.restore({ source: 'empty', confirmationId: q.old.confirmationId })
+  check('双实例：A 未读数时旧清空确认也 409', result.ok === false && result.status === 409 && !readdirSync(q.d).includes('qq-group-overrides.json') && readFileSync(q.backup).equals(q.bak))
+  const reissued = q.a.issueRecoveryConfirmation({ source: 'empty' })
+  const retry = q.a.restore({ source: 'empty', confirmationId: reissued.confirmationId })
+  check('双实例：重新签发清空确认后可正确恢复', reissued.ok === true && retry.ok === true && Object.keys(readMain(q.d).groups).length === 0)
+}
+{
+  const q = setupPair()
+  const observation = q.a.issueRecoveryConfirmation({ source: 'empty' })
+  check('双实例：A 调用签发入口会看到健康主文件', observation.ok === false && observation.code === 'no-recovery-needed')
+  unlinkSync(q.main)
+  const result = q.a.restore({ source: 'empty', confirmationId: q.old.confirmationId })
+  check('双实例：A 看到 no-recovery-needed 后旧确认 409', result.ok === false && result.status === 409 && !readdirSync(q.d).includes('qq-group-overrides.json'))
+}
+{
+  const q = setupPair()
+  const seen = q.a.readState()
+  check('双实例：A readState 看到 file', seen.source === 'file')
+  unlinkSync(q.main)
+  const result = q.a.restore({ source: 'empty', confirmationId: q.old.confirmationId })
+  check('双实例：A readState 后旧确认 409', result.ok === false && result.status === 409 && !readdirSync(q.d).includes('qq-group-overrides.json'))
+}
+
+// Single instance: corrupt A -> corrupt B -> corrupt A with a pending earlier confirmation.
+section('A-3 fault switch A -> B -> A')
+{
+  const d = dir()
+  const s = storeAt(d)
+  const v1 = s.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  const v2 = s.saveChange({ groupId: '100000001', generation: v1.generation, revision: 1, set: { quietHoursEnabled: true } })
+  const main = join(d, 'qq-group-overrides.json')
+  const backup = `${main}.bak`
+  const bak = readFileSync(backup)
+  writeFileSync(main, 'corrupt-A', 'utf8')
+  const old = s.issueRecoveryConfirmation({ source: 'backup' })
+  writeFileSync(main, 'corrupt-B', 'utf8')
+  const seenB = s.readState()
+  const freshB = s.issueRecoveryConfirmation({ source: 'backup' })
+  writeFileSync(main, 'corrupt-A', 'utf8')
+  const oldReplay = s.restore({ source: 'backup', confirmationId: old.confirmationId })
+  check('故障 A→B→A：观察并签发 B 后，旧 A 确认 409', seenB.source === 'memory-after-corrupt' && oldReplay.ok === false && oldReplay.status === 409)
+  check('故障 A→B→A：旧确认失败后主文件与备份不变', readFileSync(main, 'utf8') === 'corrupt-A' && readFileSync(backup).equals(bak))
+  const freshA = s.issueRecoveryConfirmation({ source: 'backup' })
+  const restored = s.restore({ source: 'backup', confirmationId: freshA.confirmationId })
+  check('故障 A→B→A：重新签发当前确认可恢复', restored.ok === true && readMain(d).groups['100000001'].quoteReplyEnabled === true)
+  void freshB
+}
+
+// Source mismatch, timeout, and reissue
+section('A-3 confirmation source/timeout checks')
+{
+  const d = dir()
+  const s = storeAt(d)
+  const v1 = s.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  const v2 = s.saveChange({ groupId: '100000001', generation: v1.generation, revision: 1, set: { quietHoursEnabled: true } })
+  const main = join(d, 'qq-group-overrides.json')
+  unlinkSync(main)
+  const challenge = s.issueRecoveryConfirmation({ source: 'backup' })
+  const wrongSource = s.restore({ source: 'empty', confirmationId: challenge.confirmationId })
+  check('确认绑定恢复来源：换来源返回 409', wrongSource.ok === false && wrongSource.code === 'recovery-confirmation-stale' && !readdirSync(d).includes('qq-group-overrides.json'))
+  const rightSource = s.restore({ source: 'backup', confirmationId: challenge.confirmationId })
+  check('来源不匹配后仍可用原正确来源恢复', rightSource.ok === true)
+}
+{
+  const d = dir()
+  const s = storeAt(d)
+  s.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  const main = join(d, 'qq-group-overrides.json')
+  unlinkSync(main)
+  const challenge = s.issueRecoveryConfirmation({ source: 'empty' })
+  const record = s.recoveryConfirmations.get(challenge.confirmationId)
+  record.createdAt = Date.now() - 11 * 60_000
+  const timedOut = s.restore({ source: 'empty', confirmationId: challenge.confirmationId })
+  check('恢复确认超过 10 分钟返回 409', timedOut.ok === false && timedOut.code === 'recovery-confirmation-stale' && !readdirSync(d).includes('qq-group-overrides.json'))
+  const again = s.issueRecoveryConfirmation({ source: 'empty' })
+  const restored = s.restore({ source: 'empty', confirmationId: again.confirmationId })
+  check('超时后重新签发可正确恢复', restored.ok === true && Object.keys(readMain(d).groups).length === 0)
+}
+
 // ---------------------------------------------------------------- cleanup
 for (const d of tempDirs) rmSync(d, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)

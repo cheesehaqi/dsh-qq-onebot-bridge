@@ -26,6 +26,7 @@ qq-*.bat
 # v0.9.0 群覆盖：备份和锁不是 qq-*.json 的扩展名，必须显式兜住，避免工作目录在仓库内时泄漏群号/锁元数据
 qq-group-overrides.json.bak
 qq-group-overrides.lock
+qq-group-overrides.json.recovery.json
 
 # 明确列出（可读性 + 防止有人用 ! 规则重新包含）
 qq-control.json
