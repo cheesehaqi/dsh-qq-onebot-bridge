@@ -584,5 +584,86 @@ console.log('\n# disconnect / reconnect clears the old ticket')
   h.dispose()
 }
 
+// ---------------------------------------------------------------- forward-card explicit failures must survive a normal turn boundary
+console.log('\n# six forward-card fallback scenarios')
+{
+  const badScenarios = []
+  for (const mode of ['active', 'completed', 'next', 'aborted', 'abortedNext', 'success']) {
+    const h = makeHarness({
+      quoteReplyEnabled: true,
+      injectDryRun: true,
+      sessionMode: 'chat',
+      forwardLongReplies: true,
+      forwardThresholdChars: 600,
+    })
+    try {
+      let rejectCard
+      let resolveCard
+      h.server.sendForwardMsg = () => new Promise((ok, fail) => {
+        resolveCard = ok
+        rejectCard = fail
+      })
+      await h.sendGroup({ text: '问题A', messageId: 'A', atMe: true })
+      const sid = h.sessionOf('问题A').sessionId
+      turnStart(h, sid, 1)
+      const body = '长答'.repeat(350)
+      assistant(h, sid, body)
+      if (!(await waitFor(() => Boolean(rejectCard)))) throw new Error('forward-card request was not issued')
+      const cancel = mode.startsWith('aborted')
+      const next = mode === 'next' || mode === 'abortedNext'
+      if (mode !== 'active') turnEnd(h, sid, 1, { kind: cancel ? 'aborted' : 'completed' })
+      if (next) {
+        await h.sendGroup({ text: '问题B', messageId: 'B', atMe: true })
+        if (h.sessionOf('问题B').sessionId !== sid) throw new Error('B did not reuse the session')
+        turnStart(h, sid, 2)
+      }
+      if (mode === 'success') resolveCard({ message_id: 42 })
+      else rejectCard(new Error('explicit OneBot refusal'))
+      await sleep(120)
+      if (mode === 'active') turnEnd(h, sid, 1)
+      if (next) {
+        assistant(h, sid, '短答')
+        turnEnd(h, sid, 2)
+        await sleep(80)
+      }
+      const got = h.server.sent.map((item) => [
+        h.sentText(item) === body ? 'A' : h.sentText(item) === '短答' ? 'B' : '?',
+        item.segments.find((segment) => segment.type === 'reply')?.data?.id ?? null,
+      ])
+      const want = cancel || mode === 'success' ? [] : [['A', 'A']]
+      if (next) want.push(['B', 'B'])
+      const ok = JSON.stringify(got) === JSON.stringify(want)
+      check(`卡片回退 ${mode}`, ok, JSON.stringify({ got, want }))
+      if (!ok) badScenarios.push(mode)
+      const traceText = h.bridge.trace.recent({ limit: 1000 }).map((event) => String(event.reason ?? '')).join('\n')
+      if (mode === 'completed' || mode === 'next' || mode === 'active') {
+        check(`卡片回退 ${mode} trace 记录实际成功`, traceText.includes('合并转发明确失败后已回退普通文本并发送成功'))
+      } else if (cancel) {
+        check(`卡片回退 ${mode} trace 记录实际拦截`, traceText.includes('文本回退被拦截') && !traceText.includes('合并转发明确失败后已回退普通文本并发送成功'))
+      } else if (mode === 'success') {
+        check('卡片成功 trace 不记录文本回退', !traceText.includes('已回退普通文本并发送成功') && !traceText.includes('尝试文本回退'))
+      }
+    } finally {
+      h.dispose()
+    }
+  }
+  check('六项卡片回退对照全部符合期望', badScenarios.length === 0, badScenarios.join(','))
+}
+{
+  const h = makeHarness({
+    quoteReplyEnabled: true, forwardLongReplies: true, forwardThresholdChars: 600,
+  })
+  try {
+    await h.sendGroup({ text: '回执未知问题', messageId: 'unknown-ack', atMe: true })
+    const sid = h.sessionOf('回执未知问题').sessionId
+    turnStart(h, sid, 1)
+    h.server.sendForwardMsg = () => Promise.reject(new Error('OneBot action send_group_forward_msg timed out'))
+    assistant(h, sid, '长答'.repeat(350))
+    await sleep(100)
+    check('卡片回执未知时不扩大重试为普通文本', h.server.sent.length === 0 && h.bridge.trace.recent({ limit: 1000 }).some((event) => String(event.reason).includes('回执未知') && String(event.reason).includes('不重试普通文本')))
+    turnEnd(h, sid, 1)
+  } finally { h.dispose() }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

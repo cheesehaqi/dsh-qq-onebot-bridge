@@ -8,7 +8,9 @@
  * It sends TWO followup-triggering group messages back-to-back, before the first
  * turn finishes, then verifies that:
  *   - two separate turn replies arrive (followups were not merged), and
- *   - each reply quotes its own message (independent FIFO tickets).
+ *   - 甲 arrives first quoting the first message, and 乙 arrives second quoting
+ *     the second message (independent FIFO tickets; reversed/duplicate quotes fail).
+ * If the model does not answer 甲/乙 in order, the run is INCONCLUSIVE (exit 2).
  *
  * Real ids are read from the local profile when args are omitted and are never
  * printed. Usage:
@@ -18,6 +20,7 @@ import { WebSocket } from 'ws'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { evaluateTurnPairing } from './live-turns-eval.mjs'
 
 const arg = (name, fallback) => {
   const index = process.argv.indexOf(`--${name}`)
@@ -60,12 +63,12 @@ const ws = new WebSocket(url)
 const pendingIds = []
 const replies = []
 let finished = false
-function finish(ok, detail) {
+function finish(code, detail) {
   if (finished) return
   finished = true
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${detail}`)
+  console.log(`${code === 0 ? 'PASS' : code === 2 ? 'INCONCLUSIVE' : 'FAIL'} ${detail}`)
   try { ws.close() } catch { /* ignore */ }
-  process.exit(ok ? 0 : 1)
+  process.exit(code)
 }
 
 ws.on('open', () => {
@@ -79,19 +82,20 @@ ws.on('message', (data) => {
   if (frame.action === 'send_group_msg') {
     const message = frame.params?.message
     let quote = ''
+    let text = ''
     if (Array.isArray(message)) {
-      for (const segment of message) if (segment.type === 'reply') quote = String(segment.data?.id ?? '')
+      for (const segment of message) {
+        if (segment.type === 'reply') quote = String(segment.data?.id ?? '')
+        if (segment.type === 'text') text += String(segment.data?.text ?? '')
+      }
     }
-    if (quote) replies.push(quote)
+    if (text !== '') replies.push({ quote, text })
     if (replies.length >= 2) {
-      const first = replies[0] === pendingIds[0] ? 'first' : replies[0] === pendingIds[1] ? 'second' : 'other'
-      const second = replies[1] === pendingIds[1] ? 'second' : replies[1] === pendingIds[0] ? 'first' : 'other'
-      const ok = replies.length === 2 && new Set([replies[0], replies[1]]).size === 2 &&
-        replies.includes(pendingIds[0]) && replies.includes(pendingIds[1])
-      finish(ok, `two sequential replies; quotes=${first},${second}; replies=${replies.length}`)
+      const result = evaluateTurnPairing({ firstId: pendingIds[0], secondId: pendingIds[1], replies })
+      finish(result.status === 'pass' ? 0 : result.status === 'inconclusive' ? 2 : 1, result.detail)
     }
   }
   ws.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: messageSeq }, echo: frame.echo }))
 })
-ws.on('error', (error) => finish(false, `WebSocket error: ${error.message}`))
-setTimeout(() => finish(false, `timeout waiting for two replies (got ${replies.length})`), 150_000)
+ws.on('error', (error) => finish(1, `WebSocket error: ${error.message}`))
+setTimeout(() => finish(1, `timeout waiting for two replies (got ${replies.length})`), 150_000)
