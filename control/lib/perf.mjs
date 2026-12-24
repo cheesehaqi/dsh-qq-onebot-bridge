@@ -2,7 +2,8 @@
  * 控制台「看得见」用的纯计算模块（v0.5.5 阶段 4）：
  * 性能分位数 / 阶段耗时 / 失败画像 / 定时任务视图 / 群配置视图。
  *
- * 本模块**零依赖、零 I/O、零全局状态**：输入永远是已经读到的 trace 事件数组或运行快照对象，
+ * 本模块**零 I/O、零全局状态**（群配置视图委托给同目录 group-config.mjs 的纯函数）：
+ * 输入永远是已经读到的 trace 事件数组或运行快照对象，
  * 输出永远是可直接 JSON 化的纯对象。因此它能完全脱离控制台进程单测（见 test/perf-unit.mjs）。
  *
  * 数据来源与口径（都来自真实字段，不做假设）：
@@ -12,6 +13,8 @@
  * - 阶段耗时：各 stage 的 `ms`（只统计 > 0 的，0 表示没记时）
  * - 运行快照的 `jobs` 块由 lib/bridge.js 写出（只有描述性字段，绝无 token/secret/命令原文）
  */
+
+import { groupsConfigView } from './group-config.mjs'
 
 /** 默认展示的分位数。 */
 export const DEFAULT_PERCENTILES = [50, 95]
@@ -251,7 +254,7 @@ export function jobsView(runtime, { now = Date.now() } = {}) {
  * 所以这里显示的是桥写进运行快照的**生效值**；要改开关仍然改插件配置。
  * 面板的价值在于"一眼看到这个群现在到底会发生什么"。
  */
-export function groupsView(runtime, { now = Date.now() } = {}) {
+function legacyGroupsView(runtime, { now = Date.now() } = {}) {
   const features = runtime?.features ?? {}
   const sessions = (Array.isArray(runtime?.sessions) ? runtime.sessions : []).filter((session) => session && typeof session === 'object')
   const jobs = (Array.isArray(runtime?.jobs?.broadcast) ? runtime.jobs.broadcast : []).filter((job) => job && typeof job === 'object')
@@ -347,4 +350,9 @@ export function groupsView(runtime, { now = Date.now() } = {}) {
     },
     note: '开关的生效值来自桥写的运行快照；要改开关请改插件配置（profile 的 cordis.patch.yml）。',
   }
+}
+
+/** v0.9.0 Stage C: real-group aggregation + behavior/load state for the group config page. */
+export function groupsView(runtime, options = {}) {
+  return groupsConfigView(runtime, options)
 }

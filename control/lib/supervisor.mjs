@@ -23,10 +23,12 @@ import { buildHealthReport, formatHealthReport } from './report.mjs'
 import { readActivity } from './activity.mjs'
 import { buildHistoryEntry, filterHistory, formatHistory, parseHistory } from './history.mjs'
 import { groupsView as groupsReport, jobsView as jobsReport, perfReport } from './perf.mjs'
+import { createGroupConfigService } from './group-config.mjs'
 import { redactByKind, redactionNote } from './redact.mjs'
 import { appendCappedLine, moveToTrash } from '../../lib/store.js'
 import { countLines, describeFrame, parseInjectionLine, readInbox } from '../../lib/inbox.js'
 import { HistoryArchive } from '../../lib/archive.js'
+import { createGroupOverrideStore } from '../../lib/group-overrides.js'
 
 /** Plugin repo root, derived from this file's location (control/lib/… → repo). */
 export function defaultPluginRoot() {
@@ -361,6 +363,12 @@ export function createSupervisor(config, deps = {}) {
   // SnowCat 的 WebUI 登录凭据/二维码短缓存：避免每次刷新都重新登录、撞 loginRate 限流。
   let snowcatCredential = ''
   let snowcatQrCache = { at: 0, url: '' }
+  // Long-lived console-side store: recovery confirmations must survive across requests.
+  const groupConfigStore = deps.groupConfigStore ?? createGroupOverrideStore(config.cwd || process.cwd(), { now: () => new Date(now()) })
+  const groupConfigApi = createGroupConfigService({
+    store: groupConfigStore, readRuntime: () => runtime(), now,
+    auditFile: config.logs?.audit ?? '', logger: deps.logger ?? console,
+  })
 
   const portRow = (snapshot, name) => (snapshot.ports ?? []).find((item) => item.name === name)
 
@@ -916,6 +924,9 @@ export function createSupervisor(config, deps = {}) {
       features: data.features ?? {},
       // 离线回放要用线上真实的决策配置（白名单等），随快照一起带出去
       replayHints: data.replay ?? null,
+      // v0.9.0：控制台群配置页需要加载状态、覆盖代次/修订号与全局行为哈希
+      groupConfig: data.groupConfig ?? null,
+      botAdmin: Array.isArray(data.botAdmin) ? data.botAdmin : [],
       inbox: data.inbox ?? null,
       injection: data.injection ?? null,
       // 桥写出的定时任务/自愈/webhook 描述性字段（v0.5.5「控制台看得见」用；绝无密钥）
@@ -1628,7 +1639,7 @@ export function createSupervisor(config, deps = {}) {
 
   /** 「群配置」面板：每个群的生效开关 + 白名单 + 最近回合 + 挂在该群上的定时任务。 */
   function groups() {
-    return { ok: true, ...groupsReport(runtime(), { now: now() }) }
+    return { ...groupConfigApi.getGroups(), ok: true }
   }
 
   /**
@@ -1682,6 +1693,10 @@ export function createSupervisor(config, deps = {}) {
     videoStatus, videoConfig, videoTest,
     inboxList, replay, inject, clearQueue, archiveStats, archiveSearch,
     perf, jobsView, groups,
+    groupsPreview: (body) => groupConfigApi.preview(body),
+    groupsSave: (body) => groupConfigApi.save(body),
+    groupsClear: (body) => groupConfigApi.clear(body),
+    groupsRestore: (body) => groupConfigApi.restore(body),
     // 每个调用方（每个 SSE 连接）拿一份独立 tailer：共用模块级单例会让两个面板互相"偷"事件，
     // 也会让同一进程里的第二个 supervisor 读到别人的事件文件。
     tailer: () => createTraceTailer(config.logs?.trace ?? ''),

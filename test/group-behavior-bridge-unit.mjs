@@ -214,6 +214,7 @@ console.log('\n# effective group behavior / quiet / snapshot')
   check('runtime 快照含 groupConfig', Boolean(snap.groupConfig) && snap.groupConfig.loadSource === 'file' && snap.groupConfig.loadedRevision === q.revision, JSON.stringify(snap.groupConfig && { source: snap.groupConfig.loadSource, rev: snap.groupConfig.loadedRevision }))
   check('runtime groupConfig 含 effective 与来源', snap.groupConfig?.effective?.['100000001']?.sources?.quietHours === 'group' && snap.groupConfig?.effective?.['100000001']?.values?.quietHours?.length === 2)
   check('runtime replay hints 补齐决策字段', snap.replay?.allowAllChats === false && snap.replay?.allowUsersPrivateOnly === false && snap.replay?.quietWeekendExempt === true && Array.isArray(snap.replay?.mentionAliases) && snap.replay?.dedupEnabled === true && snap.replay?.quoteReplyEnabled === false)
+  check('runtime groupConfig 含完整全局行为、哈希与规范版本', /^sha256:[0-9a-f]{64}$/.test(snap.groupConfig?.globalBehaviorHash ?? '') && snap.groupConfig?.globalBehaviorHashVersion === 1 && snap.groupConfig?.globalBehaviorHashAlgorithm === 'sha256' && Array.isArray(snap.groupConfig?.globalBehavior?.allowGroups) && snap.replay?.globalBehaviorHash === snap.groupConfig?.globalBehaviorHash)
   h.dispose()
 }
 

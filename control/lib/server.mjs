@@ -908,6 +908,23 @@ export function createControlServer({ config, token, api, ui = '', uiFile = '', 
             if (Object.keys(values).length === 0) return { ok: false, reason: '没有要写入的视频配置' }
             return api.videoConfig({ values })
           },
+          // v0.9.0 Stage C：群配置预览/保存/清除/恢复（服务端重新校验快照与 hash）
+          '/api/groups/preview': () => {
+            if (typeof api.groupsPreview !== 'function') return { ok: false, status: 404, code: 'unsupported', reason: '当前控制台不支持群配置预览' }
+            return api.groupsPreview(body)
+          },
+          '/api/groups/override': () => {
+            if (typeof api.groupsSave !== 'function') return { ok: false, status: 404, code: 'unsupported', reason: '当前控制台不支持保存群配置' }
+            return api.groupsSave(body)
+          },
+          '/api/groups/override/clear': () => {
+            if (typeof api.groupsClear !== 'function') return { ok: false, status: 404, code: 'unsupported', reason: '当前控制台不支持清除群配置' }
+            return api.groupsClear(body)
+          },
+          '/api/groups/restore': () => {
+            if (typeof api.groupsRestore !== 'function') return { ok: false, status: 404, code: 'unsupported', reason: '当前控制台不支持恢复群配置' }
+            return api.groupsRestore(body)
+          },
           '/api/config': () => {
             if (typeof saveConfig !== 'function') return { ok: false, reason: '配置保存不可用' }
             const patch = {}
@@ -950,7 +967,10 @@ export function createControlServer({ config, token, api, ui = '', uiFile = '', 
             logger?.warn?.(`settings history failed: ${error.message}`)
           }
         }
-        json(response, 200, { ok: result?.ok !== false, ...result })
+        const status = path.startsWith('/api/groups/') && Number.isInteger(result?.status) && result.status >= 400 && result.status <= 599
+          ? result.status
+          : 200
+        json(response, status, { ok: result?.ok !== false, ...result })
         return
       }
       json(response, 405, { ok: false, reason: 'method not allowed' })

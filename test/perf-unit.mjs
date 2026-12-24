@@ -239,10 +239,11 @@ check('groupsView 群按最近活跃排序',
 check('groupsView 时间显示为可读字符串（不是 — 也不是原始时间戳）',
   groups.groups[0].lastTurnText !== '—' && /\d{4}/.test(groups.groups[0].lastTurnText), groups.groups[0].lastTurnText)
 
-// —— 10. 红线：纯模块（零依赖、零 I/O） ——
+// —— 10. 红线：纯计算（群配置视图委托给 group-config；不直接做 I/O） ——
 const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(join(here, '..', 'control', 'lib', 'perf.mjs'), 'utf8')
-check('perf.mjs 零 import', source.split('\n').filter((line) => /^\s*import\s/.test(line)).length === 0)
+const perfImports = source.split('\n').filter((line) => /^\s*import\s/.test(line))
+check('perf.mjs 只导入本地群配置纯视图模块', perfImports.length === 1 && perfImports[0].includes("./group-config.mjs"), perfImports.join(' | '))
 check('perf.mjs 不读文件/不联网', !/readFileSync|writeFileSync|fetch\s*\(|node:fs|node:http/.test(source))
 check('perf.mjs 不碰进程/环境变量', !/process\.env|child_process/.test(source))
 

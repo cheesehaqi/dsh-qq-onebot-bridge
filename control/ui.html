@@ -67,6 +67,14 @@
   .meta { color:var(--dim); font-size:12px; }
   .warnbox { border-color:#5a4620; background:#241d0f; color:#f0d08a; }
   .badbox { border-color:#5c2b2b; background:#241010; color:#ffb4ae; }
+  .group-card { border:1px solid var(--line); border-radius:9px; padding:10px 12px; margin:10px 0; background:#111b26; }
+  .group-head { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:baseline; margin-bottom:6px; }
+  .group-head b { font-size:14px; }
+  .group-field { display:grid; grid-template-columns:150px 150px minmax(120px,1fr); gap:8px; align-items:center; padding:5px 0; border-top:1px dashed var(--line); }
+  .group-field .group-source { color:var(--dim); font-size:12px; }
+  .group-preview { margin-top:8px; }
+  .group-preview table { font-size:12px; }
+  .group-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:center; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .stream { max-height:360px; overflow:auto; }
   .stream table { font-size:12px; }
@@ -335,13 +343,16 @@
   </section>
 
   <section class="card" style="grid-column:1/-1" data-tab="data">
-    <h2>群配置 <span class="meta" id="groupsMeta">（每个群的生效开关 + 白名单 + 最近回合）</span></h2>
+    <h2>群配置 <span class="meta" id="groupsMeta">（按真实群号聚合；五项行为可继承全局或本群覆盖）</span></h2>
     <div class="row">
       <button onclick="loadGroups()">刷新</button>
       <span class="meta" id="groupsState"></span>
     </div>
+    <div id="groupsSummary" class="meta" style="line-height:1.7"></div>
+    <div id="groupsWarnings" class="warnbox" style="display:none; padding:8px 10px; border:1px solid; border-radius:8px; margin:8px 0; white-space:pre-wrap"></div>
+    <div id="groupsRecovery" class="badbox" style="display:none; padding:8px 10px; border:1px solid; border-radius:8px; margin:8px 0"></div>
     <div id="groupsSwitches" class="meta"></div>
-    <pre id="groupsOut">（点「刷新」看每个群的生效状态）</pre>
+    <div id="groupsOut">（点「刷新」看每个群的生效状态与群覆盖）</div>
   </section>
 
   <section class="card" style="grid-column:1/-1" data-tab="data">
@@ -1396,33 +1407,320 @@ async function loadJobs() {
   }
 }
 
-async function loadGroups() {
+const GROUP_FIELD_META = [
+  { key: 'replyOnlyWhenMentioned', label: '必须 @', type: 'bool', help: '关闭后普通群聊未 @ 也会进入模型；帮助/签到等既有早分支顺序不变' },
+  { key: 'quietHoursEnabled', label: '启用静默时段', type: 'bool', help: '静默优先于所有后续分支（含帮助/签到）' },
+  { key: 'quietHours', label: '静默时段', type: 'ranges', help: '如 22:00-07:00；多个用逗号或换行分隔；留空 = 空数组' },
+  { key: 'quietWeekendExempt', label: '周末豁免静默', type: 'bool', help: '按本地自然日判断周末' },
+  { key: 'quoteReplyEnabled', label: '回复引用', type: 'bool', help: '仅普通文本回复具有引用资格；注入/回放永不引用' },
+];
+let groupConfigData = null;
+const groupDrafts = new Map();
+
+function groupDraftFor(g) {
+  let d = groupDrafts.get(g.groupId);
+  const baseKey = String(groupConfigData?.base?.generation ?? '') + '/' + String(groupConfigData?.base?.revision ?? 0) + '/' + String(groupConfigData?.globalBehaviorHash ?? '');
+  if (d && (d.dirty || d.baseKey === baseKey)) return d;
+  d = { baseKey, fields: {}, quietText: '', dirty: false, preview: null, previewError: '', saveError: '' };
+  const override = g.override || {};
+  for (const meta of GROUP_FIELD_META) {
+    if (meta.type === 'bool') {
+      d.fields[meta.key] = Object.hasOwn(override, meta.key) ? (override[meta.key] === true ? 'on' : 'off') : 'inherit';
+    } else {
+      d.fields[meta.key] = Object.hasOwn(override, meta.key) ? 'override' : 'inherit';
+      d.quietText = Array.isArray(override[meta.key]) ? override[meta.key].join('\n') : '';
+    }
+  }
+  groupDrafts.set(g.groupId, d);
+  return d;
+}
+
+function groupFieldValue(meta, value) {
+  if (value === undefined || value === null) return '未知';
+  if (meta.type === 'bool') return value === true ? '开启' : '关闭';
+  if (!Array.isArray(value)) return String(value);
+  return value.length === 0 ? '空数组' : value.join(' / ');
+}
+
+function groupSourceLabel(source) {
+  return source === 'group' ? '本群覆盖' : source === 'global' ? '全局' : '未知';
+}
+
+function buildGroupChange(g, d) {
+  const set = {};
+  const unset = [];
+  for (const meta of GROUP_FIELD_META) {
+    const choice = d.fields[meta.key];
+    const hasOverride = Boolean(g.override && Object.hasOwn(g.override, meta.key));
+    if (meta.type === 'bool') {
+      if (choice === 'inherit') { if (hasOverride) unset.push(meta.key); }
+      else set[meta.key] = choice === 'on';
+    } else if (choice === 'override') {
+      const text = String(d.quietText || '').trim();
+      set[meta.key] = text === '' ? [] : text.split(/[\n,，]+/).map((item) => item.trim()).filter(Boolean);
+    } else if (hasOverride) {
+      unset.push(meta.key);
+    }
+  }
+  return { set, unset };
+}
+
+function groupRequestBase(data) {
+  const base = data.base || {};
+  return {
+    generation: typeof base.generation === 'string' ? base.generation : '',
+    revision: Number.isSafeInteger(base.revision) ? base.revision : 0,
+    globalBehaviorHash: data.globalBehaviorHash || '',
+  };
+}
+
+function previewHtml(g, d) {
+  if (d.previewError) return '<div class="group-preview badbox" style="padding:8px 10px;border:1px solid;border-radius:8px">⚠️ ' + escapeHtml(d.previewError) + '</div>';
+  if (!d.preview) return '';
+  const p = d.preview;
+  if (!p.changed) return '<div class="group-preview meta">预览：配置无变化（不会写盘）</div>';
+  const rows = (p.changes || []).map((c) => {
+    const meta = GROUP_FIELD_META.find((item) => item.key === c.field);
+    const desc = c.valueChanged ? '生效值变化' : '值相同，仅来源变化';
+    return '<tr><td>' + escapeHtml(meta?.label || c.field) + '</td><td>' + escapeHtml(groupFieldValue(meta, c.before?.value)) + ' · ' + groupSourceLabel(c.before?.source)
+      + '</td><td>' + escapeHtml(groupFieldValue(meta, c.after?.value)) + ' · ' + groupSourceLabel(c.after?.source) + '</td><td>' + desc + '</td></tr>';
+  }).join('');
+  return '<div class="group-preview"><div class="meta">预览配置变化（纯内存；尚未写盘、未发消息、未回放历史）</div>'
+    + '<table><tr><th>项目</th><th>修改前</th><th>修改后</th><th>实际变化</th></tr>' + rows + '</table></div>';
+}
+
+function renderGroups() {
+  const data = groupConfigData;
   const out = document.getElementById('groupsOut');
   const state = document.getElementById('groupsState');
   const switches = document.getElementById('groupsSwitches');
+  const summary = document.getElementById('groupsSummary');
+  const warnings = document.getElementById('groupsWarnings');
+  const recovery = document.getElementById('groupsRecovery');
+  if (!data || !out) return;
+  const snap = data.snapshot || {};
+  const load = data.load || {};
+  const saved = data.saved || {};
+  const loaded = data.loaded || {};
+  state.textContent = (load.label || '状态未知') + (snap.fresh ? ' · 快照 ' + snap.ageSeconds + 's 前' : ' · 快照不可用');
+  summary.innerHTML = '状态：<b>' + escapeHtml(load.label || '状态未知') + '</b>' + (load.detail ? ' — ' + escapeHtml(load.detail) : '')
+    + '<br>桥已加载：<code>' + escapeHtml(loaded.generation ?? '—') + '</code> / rev ' + escapeHtml(loaded.revision ?? '—')
+    + ' · 文件已保存：<code>' + escapeHtml(saved.generation ?? '—') + '</code> / rev ' + escapeHtml(saved.revision ?? '—')
+    + '<br>全局行为哈希：<code>' + escapeHtml((data.globalBehaviorHash || '（未知）').slice(0, 30)) + '…</code>'
+    + ' · 快照更新：' + escapeHtml(snap.updatedAt ? new Date(snap.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '—')
+    + ' · 允许编辑：' + (data.canEdit ? '是' : '否（见提示）');
+  const warningList = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
+  if (warningList.length > 0) {
+    warnings.style.display = 'block';
+    warnings.textContent = warningList.join('\n');
+  } else { warnings.style.display = 'none'; warnings.textContent = ''; }
+  if (data.recovery && data.recovery.pending) {
+    recovery.style.display = 'block';
+    const backup = data.recovery.backupAvailable;
+    recovery.innerHTML = '<b>⚠️ 群覆盖需要恢复/重建</b>：' + escapeHtml(data.load?.detail || data.recovery.loadError || data.recovery.loadSource || '主文件不可用')
+      + '（备份：' + (backup === true ? '有合法备份' : backup === false ? '无合法备份' : '未知') + '）'
+      + '<div class="row" style="margin-top:8px"><button class="primary" onclick="restoreGroupConfig(\'backup\')"' + (backup === false ? ' disabled' : '') + '>从备份正式恢复</button>'
+      + '<button class="danger" onclick="restoreGroupConfig(\'empty\')"' + (data.recovery.canRestore ? '' : ' disabled') + '>重建空覆盖（正式恢复）</button>'
+      + '<span class="meta">恢复会轮换 generation，新代 revision=1；旧编辑凭据全部失效。</span></div>';
+  } else { recovery.style.display = 'none'; recovery.innerHTML = ''; }
+  switches.textContent = '生效开关（' + data.onCount + '/' + data.switches.length + ' 开）：'
+    + data.switches.map((s) => (s.on ? '✅' : '⬜') + s.label).join(' · ');
+  const cards = [];
+  for (const g of data.groups || []) {
+    const d = groupDraftFor(g);
+    const fieldRows = GROUP_FIELD_META.map((meta) => {
+      const source = g.sources && g.sources[meta.key] ? groupSourceLabel(g.sources[meta.key]) : '未知（无快照）';
+      const value = g.values ? groupFieldValue(meta, g.values[meta.key]) : '未知';
+      const choice = d.fields[meta.key] || 'inherit';
+      let control = '';
+      if (meta.type === 'bool') {
+        control = '<select data-gfield="' + meta.key + '" onchange="onGroupFieldChange(\'' + g.groupId + '\',\'' + meta.key + '\',this.value)"' + (data.canEdit ? '' : ' disabled') + '>'
+          + '<option value="inherit"' + (choice === 'inherit' ? ' selected' : '') + '>继承全局</option>'
+          + '<option value="on"' + (choice === 'on' ? ' selected' : '') + '>本群：开启</option>'
+          + '<option value="off"' + (choice === 'off' ? ' selected' : '') + '>本群：关闭</option></select>';
+      } else {
+        control = '<select onchange="onGroupFieldChange(\'' + g.groupId + '\',\'' + meta.key + '\',this.value)"' + (data.canEdit ? '' : ' disabled') + '>'
+          + '<option value="inherit"' + (choice === 'inherit' ? ' selected' : '') + '>继承全局</option>'
+          + '<option value="override"' + (choice === 'override' ? ' selected' : '') + '>本群覆盖</option></select>'
+          + '<input type="text" placeholder="' + escapeAttr(meta.help) + '" value="' + escapeAttr(d.quietText) + '" oninput="onGroupQuietInput(\'' + g.groupId + '\',this.value)"'
+          + ((!data.canEdit || choice !== 'override') ? ' disabled' : '') + '>';
+      }
+      return '<div class="group-field"><div><b>' + escapeHtml(meta.label) + '</b><div class="meta">' + escapeHtml(meta.help) + '</div></div>'
+        + control + '<div class="group-source">生效：' + escapeHtml(value) + ' · 来源：' + escapeHtml(source) + '</div></div>';
+    }).join('');
+    const headBits = [
+      '群 <b>' + escapeHtml(g.groupId) + '</b>',
+      '会话 ' + (g.sessions?.length || 0) + ' 个 · 状态 ' + escapeHtml(g.status || '—') + ' · 最近回合 ' + escapeHtml(g.lastTurnText || '—'),
+      escapeHtml(g.admission?.text || '准入未知'),
+      escapeHtml(g.memberRestriction?.text || '成员限制未知'),
+      '机器人：' + escapeHtml(g.botAdmin?.text || '未知'),
+    ];
+    if ((g.jobs || []).length > 0) headBits.push('定时任务：' + escapeHtml(g.jobs.map((j) => j.id + (j.enabled ? '' : '（停用）')).join('、')));
+    const errs = [];
+    if (d.saveError) errs.push(d.saveError);
+    cards.push('<div class="group-card" data-group-id="' + escapeAttr(g.groupId) + '">'
+      + '<div class="group-head">' + headBits.map((x) => '<span>' + x + '</span>').join('') + '</div>'
+      + fieldRows
+      + '<div class="group-actions">'
+      + '<button onclick="previewGroup(\'' + g.groupId + '\')"' + (data.canPreview ? '' : ' disabled') + '>预览配置变化</button>'
+      + '<button class="primary" onclick="saveGroupOverrides(\'' + g.groupId + '\')"' + (data.canEdit ? '' : ' disabled') + '>保存本群配置</button>'
+      + '<button class="danger" onclick="clearGroupOverride(\'' + g.groupId + '\')"' + (data.canEdit && g.hasOverride ? '' : ' disabled') + '>清除整群覆盖</button>'
+      + '<button onclick="resetGroupDraft(\'' + g.groupId + '\')"' + (data.canEdit ? '' : ' disabled') + '>重置草稿</button>'
+      + '</div>'
+      + (errs.length > 0 ? '<div class="badbox" style="padding:8px 10px;border:1px solid;border-radius:8px;margin-top:8px;white-space:pre-wrap">' + escapeHtml(errs.join('\n')) + '</div>' : '')
+      + previewHtml(g, d)
+      + '</div>');
+  }
+  if (cards.length === 0) cards.push('<div class="meta">还没有群会话或允许的群。允许的群来源：allowGroups、已有会话、机器人管理员状态、覆盖文件；空名单/缺快照会在这里明确标注。</div>');
+  out.innerHTML = cards.join('');
+}
+
+function onGroupFieldChange(groupId, field, value) {
+  const data = groupConfigData;
+  const g = data?.groups?.find((item) => item.groupId === groupId);
+  if (!g) return;
+  const d = groupDraftFor(g);
+  d.fields[field] = value;
+  d.dirty = true;
+  d.preview = null;
+  d.previewError = '';
+  d.saveError = '';
+  renderGroups();
+}
+
+function onGroupQuietInput(groupId, value) {
+  const data = groupConfigData;
+  const g = data?.groups?.find((item) => item.groupId === groupId);
+  if (!g) return;
+  const d = groupDraftFor(g);
+  d.quietText = value;
+  d.dirty = true;
+  d.preview = null;
+  d.previewError = '';
+  d.saveError = '';
+}
+
+function resetGroupDraft(groupId) {
+  groupDrafts.delete(groupId);
+  renderGroups();
+}
+
+async function loadGroups() {
+  const out = document.getElementById('groupsOut');
+  const state = document.getElementById('groupsState');
   state.textContent = '读取中…';
   try {
     const r = await api('/api/groups');
     if (r.ok !== true) { state.textContent = ''; out.textContent = '⚠️ ' + (r.reason || '群配置页不可用'); return; }
-    switches.textContent = '生效开关（' + r.onCount + '/' + r.switches.length + ' 开）：'
-      + r.switches.map((s) => (s.on ? '✅' : '⬜') + s.label).join(' · ');
-    const lines = [];
-    if ((r.groups || []).length === 0) lines.push('还没有群会话（桥启动后收到过群消息才会出现）。');
-    for (const g of r.groups) {
-      const allowed = g.allowlisted === null ? '白名单未知' : (g.allowlisted ? '在白名单' : '⚠️ 不在白名单');
-      const admin = g.botAdmin ? ' · 机器人：' + g.botAdmin.text : '';
-      lines.push('群 ' + g.groupId + ' · ' + allowed + ' · 会话 ' + (g.sessionId || '—') + ' · 状态 ' + g.status + ' · 最近回合 ' + g.lastTurnText + admin);
-      if ((g.jobs || []).length > 0) lines.push('    定时任务：' + g.jobs.map((j) => j.id + (j.enabled ? '' : '（停用）')).join('、'));
-    }
-    lines.push('');
-    lines.push('实时计数：表情统计 ' + r.counters.reactionMessages + ' 条消息 · 运营计数 ' + r.counters.opsEntries + ' 项 · 待确认批量踢 ' + r.counters.pendingKickBatches + ' · 正在输入会话 ' + r.counters.typingActive);
-    lines.push(r.note);
-    out.textContent = lines.join('\n');
+    groupConfigData = r;
+    const ids = new Set((r.groups || []).map((g) => g.groupId));
+    for (const id of [...groupDrafts.keys()]) if (!ids.has(id)) groupDrafts.delete(id);
+    renderGroups();
     state.textContent = '';
   } catch (error) {
     state.textContent = '';
     out.textContent = '⚠️ ' + error.message;
   }
+}
+
+async function previewGroup(groupId, { reloadOnConflict = true } = {}) {
+  const data = groupConfigData;
+  const g = data?.groups?.find((item) => item.groupId === groupId);
+  if (!g) return;
+  const d = groupDraftFor(g);
+  const base = groupRequestBase(data);
+  try {
+    const r = await api('/api/groups/preview', { method: 'POST', body: JSON.stringify({ groupId, ...base, ...buildGroupChange(g, d) }) });
+    if (r.ok === true) { d.preview = r; d.previewError = ''; d.saveError = ''; renderGroups(); return; }
+    d.preview = null;
+    d.previewError = (r.reason || r.code || '预览失败');
+    if (r.status === 409 && reloadOnConflict) {
+      await loadGroups();
+      const fresh = groupConfigData?.groups?.find((item) => item.groupId === groupId);
+      if (fresh) groupDraftFor(fresh).previewError = (r.reason || r.code || '预览冲突');
+      renderGroups();
+      return;
+    }
+    renderGroups();
+  } catch (error) { d.preview = null; d.previewError = error.message; renderGroups(); }
+}
+
+async function saveGroupOverrides(groupId) {
+  const data = groupConfigData;
+  const g = data?.groups?.find((item) => item.groupId === groupId);
+  if (!g) return;
+  const d = groupDraftFor(g);
+  try {
+    const r = await api('/api/groups/override', { method: 'POST', body: JSON.stringify({ groupId, ...groupRequestBase(data), ...buildGroupChange(g, d) }) });
+    if (r.ok === true) {
+      groupDrafts.delete(groupId);
+      toast('✅ 群 ' + groupId + ' 配置已保存' + (r.changed === false ? '（无变化）' : ' · revision ' + r.revision));
+      await loadGroups();
+      return;
+    }
+    d.saveError = '保存失败：' + (r.reason || r.code || '未知错误');
+    if (r.status === 409) {
+      d.dirty = true;
+      toast('⚠️ 保存冲突：草稿已保留，正在刷新差异');
+      await loadGroups();
+      await previewGroup(groupId, { reloadOnConflict: false });
+      return;
+    }
+    renderGroups();
+    toast('⚠️ ' + (r.reason || r.code || '保存失败'));
+  } catch (error) { d.saveError = '保存失败：' + error.message; renderGroups(); }
+}
+
+async function clearGroupOverride(groupId) {
+  const data = groupConfigData;
+  const g = data?.groups?.find((item) => item.groupId === groupId);
+  if (!g) return;
+  if (!confirm('确认清除群 ' + groupId + ' 的全部本群覆盖？清除后所有字段将继承全局设置。')) return;
+  try {
+    const r = await api('/api/groups/override/clear', { method: 'POST', body: JSON.stringify({ groupId, ...groupRequestBase(data), clearGroup: true }) });
+    if (r.ok === true) {
+      groupDrafts.delete(groupId);
+      toast('✅ 已清除群 ' + groupId + ' 的整群覆盖 · revision ' + r.revision);
+      await loadGroups();
+      return;
+    }
+    const d = groupDraftFor(g);
+    d.saveError = '清除失败：' + (r.reason || r.code || '未知错误');
+    if (r.status === 409) {
+      await loadGroups();
+      await previewGroup(groupId, { reloadOnConflict: false });
+      return;
+    }
+    renderGroups();
+    toast('⚠️ ' + (r.reason || r.code || '清除失败'));
+  } catch (error) { toast('⚠️ ' + error.message); }
+}
+
+async function restoreGroupConfig(source) {
+  const data = groupConfigData;
+  if (!data) return;
+  if (!data.snapshot?.fresh) { toast('⚠️ 快照过期/桥离线，暂时不能恢复；请等桥刷新'); return; }
+  if (!confirm('确认正式恢复/重建群覆盖？（来源：' + (source === 'backup' ? '合法备份' : '空覆盖') + '；将轮换 generation，新代 revision=1，旧编辑凭据全部失效）')) return;
+  const body = { source, globalBehaviorHash: data.globalBehaviorHash, confirm: true };
+  if (data.recovery?.healthy) {
+    body.generation = data.base?.generation ?? '';
+    body.revision = data.base?.revision ?? 0;
+  }
+  try {
+    let r = await api('/api/groups/restore', { method: 'POST', body: JSON.stringify(body) });
+    if (r.ok !== true && r.code === 'recovery-confirmation-required' && r.confirmationId) {
+      body.confirmationId = r.confirmationId;
+      r = await api('/api/groups/restore', { method: 'POST', body: JSON.stringify(body) });
+    }
+    if (r.ok === true) {
+      groupDrafts.clear();
+      toast('✅ 群覆盖已正式恢复（来源：' + (r.restoredFrom || source) + '，新代 rev ' + r.revision + '）');
+      await loadGroups();
+      return;
+    }
+    toast('⚠️ ' + (r.reason || r.code || '恢复失败'));
+    if (r.current) await loadGroups();
+  } catch (error) { toast('⚠️ ' + error.message); }
 }
 
 async function loadActivity() {

@@ -184,7 +184,9 @@ export const HINT_KEYS = [
   'groupReadEnabled', 'statsEnabled', 'pointsEnabled', 'gameEnabled', 'fortuneEnabled',
   'diceEnabled', 'filterEnabled', 'floodEnabled', 'antiRecallEnabled', 'voiceReadingEnabled',
   'maxMessageLength', 'memoryEnabled', 'filterAction',
-]
+  'allowAllChats', 'allowUsersPrivateOnly', 'quietWeekendExempt', 'mentionAliases',
+  'dedupEnabled', 'quoteReplyEnabled', 'globalBehaviorHash',
+  ]
 
 /**
  * Take the decision-relevant subset of the live runtime snapshot's `replay` hints.
