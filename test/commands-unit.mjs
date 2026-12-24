@@ -105,13 +105,16 @@ function makeCtx({ resumeMode = 'fail' } = {}) {
   const handlers = new Map()
   const sessions = new Map()
   let nextId = 0
-  const emitSession = (sessionId, text) => {
+  const emitEvent = (sessionId, event) => {
     for (const handler of handlers.get('session/event') ?? []) {
-      handler({ id: sessionId }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+      handler({ id: sessionId }, event)
     }
   }
+  const emitSession = (sessionId, text) => emitEvent(sessionId, {
+    type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } },
+  })
   const build = async (sessionId, options) => {
-    const record = { sections: [], tools: [], followups: [] }
+    const record = { sections: [], tools: [], followups: [], turn: 0 }
     const agentCtx = {
       systemPrompt: { section: (section) => record.sections.push(section) },
       tools: { register: (tool) => record.tools.push(tool) },
@@ -123,7 +126,12 @@ function makeCtx({ resumeMode = 'fail' } = {}) {
       followup: (message) => {
         const text = (message.content ?? []).map((block) => block.text ?? '').join('')
         record.followups.push(text)
-        setTimeout(() => emitSession(sessionId, `（回复）${text.slice(0, 40)}`), 5)
+        setTimeout(() => {
+          const turn = ++record.turn
+          emitEvent(sessionId, { type: 'turn/start', data: { turn } })
+          emitSession(sessionId, `（回复）${text.slice(0, 40)}`)
+          emitEvent(sessionId, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+        }, 5)
       },
       cancel: () => {},
     }
@@ -348,7 +356,14 @@ async function boot({ resumeMode = 'fail' } = {}) {
   const { send, sessions, server, bridge } = h
   await send('建立会话以注册工具')
   const session = [...sessions.values()].at(-1)
+  const sessionId = [...sessions.keys()].at(-1)
   const toolOf = (name) => session.tools.find((tool) => tool.name === name)
+  // 工具由模型在活动回合内调用：模拟一个已绑定、身份确定的当前回合。
+  const toolEntry = bridge.agents.get(sessionId)
+  toolEntry.currentTurnStarted = true
+  toolEntry.turnBinding = 'bound'
+  toolEntry.identityUncertain = false
+  toolEntry.currentTurnTicket = { ticketId: 'test-tools-ticket', quoteReplyEnabled: false, injected: false, replayed: false, injectionProtected: false }
   check('媒体工具齐全', ['qq_send_image', 'qq_send_file', 'qq_recall'].every((name) => toolOf(name) !== undefined), session.tools.map((tool) => tool.name).join(','))
 
   const sendFile = toolOf('qq_send_file')

@@ -280,8 +280,16 @@ function makeBridge(overrides = {}) {
   const toolNames = () => tools.map((tool) => tool.name)
   const lastTurn = () => turns.at(-1)?.text ?? ''
   const traceStage = (stage, ok = null) => bridge.trace.recent({ limit: 5000, stage, ok })
+  const activateTurn = () => {
+    const entry = [...bridge.agents.values()].at(-1)
+    if (!entry) return
+    entry.currentTurnStarted = true
+    entry.turnBinding = 'bound'
+    entry.identityUncertain = false
+    entry.currentTurnTicket = { ticketId: 'test-tools-ticket', quoteReplyEnabled: false, injected: false, replayed: false, injectionProtected: false }
+  }
 
-  return { bridge, server, config, turns, tools, sections, toolNamed, toolNames, lastTurn, traceStage, message, groupMessage, privateMessage, send, stop: () => bridge.stop() }
+  return { bridge, server, config, turns, tools, sections, toolNamed, toolNames, lastTurn, traceStage, activateTurn, message, groupMessage, privateMessage, send, stop: () => bridge.stop() }
 }
 
 /** One forwarded node shaped like a real OneBot v11 `node` segment. */
@@ -583,6 +591,7 @@ const QUERY_TOOLS = ['qq_member_info', 'qq_recent_history', 'qq_react']
 {
   const t = makeBridge()
   await t.send(t.groupMessage('你好呀'))
+  t.activateTurn()
   const tool = t.toolNamed('qq_react')
   const result = await tool.execute({ emoji_id: 128077 })
   check('E22 qq_react 调用 setMsgEmojiLike', t.server.count('set_msg_emoji_like') === 1, `calls=${t.server.count('set_msg_emoji_like')}`)
@@ -595,6 +604,7 @@ const QUERY_TOOLS = ['qq_member_info', 'qq_recent_history', 'qq_react']
 {
   const t = makeBridge()
   await t.send(t.groupMessage('你好呀'))
+  t.activateTurn()
   t.bridge.gate.limits.set_msg_emoji_like = { perMinute: 1, perDay: 1 }
   const tool = t.toolNamed('qq_react')
   const first = await tool.execute({ emoji_id: 128077 })

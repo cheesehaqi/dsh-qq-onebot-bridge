@@ -82,17 +82,20 @@ const baseConfig = Config({
 function makeCtx() {
   const handlers = new Map()
   const sessions = new Map()
-  const emitSession = (sessionId, text) => {
+  const emitEvent = (sessionId, event) => {
     for (const handler of handlers.get('session/event') ?? []) {
-      handler({ id: sessionId }, { type: 'assistant/message', data: { message: { content: text === '' ? [] : [{ type: 'text', text }] } } })
+      handler({ id: sessionId }, event)
     }
   }
+  const emitSession = (sessionId, text) => emitEvent(sessionId, {
+    type: 'assistant/message', data: { message: { content: text === '' ? [] : [{ type: 'text', text }] } },
+  })
   const ctx = {
     on: (event, handler) => { const list = handlers.get(event) ?? []; list.push(handler); handlers.set(event, list); return () => {} },
     get: () => undefined,
     agents: {
       create: async (options) => {
-        const record = { tools: [], sections: [] }
+        const record = { tools: [], sections: [], turn: 0 }
         const agentCtx = { systemPrompt: { section: (s) => record.sections.push(s) }, tools: { register: (t) => record.tools.push(t) } }
         if (options.setup) await options.setup(agentCtx)
         const sessionId = String(options.sessionId)
@@ -102,7 +105,10 @@ function makeCtx() {
           followup: () => {
             if (options.__noReply) return
             setTimeout(() => {
+              const turn = ++record.turn
+              emitEvent(sessionId, { type: 'turn/start', data: { turn } })
               emitSession(sessionId, `（回复）${sessionId.slice(0, 12)}`)
+              emitEvent(sessionId, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
             }, 5)
           },
           cancel: () => {},

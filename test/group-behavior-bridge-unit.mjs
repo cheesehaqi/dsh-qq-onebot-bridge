@@ -32,6 +32,7 @@ class MockServer extends EventEmitter {
   constructor() {
     super()
     this.sent = []
+    this.forwardSent = []
     this.socket = { readyState: 1, OPEN: 1, send() {}, close() {} }
     this.failOnQuote = false
     this.sendAttempts = 0
@@ -53,7 +54,10 @@ class MockServer extends EventEmitter {
   }
   currentSocket() { return this.socket }
   uploadFile() { return Promise.resolve({}) }
-  sendForwardMsg() { return Promise.resolve({ message_id: 9999 }) }
+  sendForwardMsg(_bot, messageType, targetId, segments) {
+    this.forwardSent.push({ messageType, targetId, segments })
+    return Promise.resolve({ message_id: 9999 })
+  }
   getMsg() { return Promise.resolve({ message: [] }) }
   getLoginInfo() { return Promise.resolve({ nickname: '小鲸鱼' }) }
   getGroupMemberInfo(_socket, groupId) {
@@ -400,6 +404,183 @@ console.log('\n# T18 quote paths')
   check('T18：后续批次失败不重发已成功批次', h.server.sendAttempts - attemptBase === 2 && h.server.sent.length === 1 &&
     h.server.sent[0].segments[0]?.type === 'reply' && h.server.sent[0].segments.some((x) => x.type === 'text'), JSON.stringify({ sent: h.server.sent.length, attempts: h.server.sendAttempts - attemptBase }))
   turnEnd(h, sid, 1)
+  h.dispose()
+}
+
+// ---------------------------------------------------------------- B-1/B-2 review regressions
+console.log('\n# B-1/B-2 expired, missing, late turn identity')
+{
+  // B-1: expired injected head + fresh real B; a later start must not consume B.
+  const h = makeHarness()
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '注入-过期A', groupId: 100000001, atMe: false, __injected: true })
+  const sid = h.sessionOf('注入-过期A')?.sessionId
+  const entry = h.bridge.agents.get(sid)
+  entry.pendingTurns[0].at -= 16 * 60_000
+  const idB = await h.sendGroup({ text: '真人-B', groupId: 100000001, atMe: false })
+  check('B-1 准备：过期注入票据后仍有真人 B 票据', entry.pendingTurns.length === 2)
+  const before = h.server.sent.length
+  turnStart(h, sid, 1)
+  check('B-1 过期队首不顺延认领 B', entry.turnBinding === 'stale' && entry.currentTurnTicket === null && entry.identityUncertain === true && entry.pendingTurns.length === 1)
+  assistant(h, sid, 'B-1 应被拦截的回复')
+  await sleep(60)
+  check('B-1 过期回合保护开启时零发送、不错误引用 B', h.server.sent.length === before)
+  check('B-1 trace 记录过期与身份不确定', h.bridge.trace.recent({ limit: 500 }).some((e) => String(e.reason).includes('过期') && String(e.reason).includes('身份不确定')))
+  turnEnd(h, sid, 1)
+  check('B-1 回合结束按边界清空残留队列', entry.pendingTurns.length === 0)
+  const idC = await h.sendGroup({ text: 'B-1 恢复后的新问题', groupId: 100000001, atMe: false })
+  turnStart(h, sid, 2)
+  assistant(h, sid, 'B-1 恢复后回答')
+  await sleep(60)
+  const recovered = h.server.sent.at(-1)
+  check('B-1 新问题重新建立票据并恢复引用', recovered?.segments?.[0]?.type === 'reply' && recovered?.segments?.[0]?.data?.id === idC && h.sentText(recovered).includes('B-1 恢复后回答'))
+  turnEnd(h, sid, 2)
+  void idB
+  h.dispose()
+}
+{
+  // B-2 no start event: model reply must not be sent.
+  const h = makeHarness()
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '注入-无开始', groupId: 100000001, atMe: false, __injected: true })
+  const sid = h.sessionOf('注入-无开始')?.sessionId
+  const before = h.server.sent.length
+  assistant(h, sid, 'B-2 没有开始事件的回复')
+  await sleep(80)
+  check('B-2 漏掉 turn/start：保护开启时真实发送为零', h.server.sent.length === before)
+  check('B-2 记录身份不确定/无活动回合原因', h.bridge.trace.recent({ limit: 500 }).some((e) => String(e.reason).includes('身份不确定') && String(e.reason).includes('identity-uncertain')))
+  h.dispose()
+}
+{
+  // B-2 late reply after aborted turn/end.
+  const h = makeHarness()
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '注入-取消迟到', groupId: 100000001, atMe: false, __injected: true })
+  const sid = h.sessionOf('注入-取消迟到')?.sessionId
+  turnStart(h, sid, 1)
+  turnEnd(h, sid, 1, { kind: 'aborted', reason: { kind: 'user' } })
+  const before = h.server.sent.length
+  assistant(h, sid, 'B-2 取消后迟到回复')
+  await sleep(80)
+  check('B-2 回合结束后迟到回复保护开启时零发送', h.server.sent.length === before)
+  h.dispose()
+}
+{
+  // Outbound tools also require a positively confirmed active turn.
+  const h = makeHarness({ faceEnabled: true })
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '准备工具回合', groupId: 100000001, atMe: false })
+  const sid = h.sessionOf('准备工具回合').sessionId
+  const tool = h.mock.sessions.get(sid).tools.find((item) => item.name === 'qq_face_send')
+  const before = h.server.sent.length
+  const beforeTurn = await tool.execute({ name: '微笑' })
+  check('B-2 工具出站：无活动回合时被拦截', beforeTurn.sent === false && h.server.sent.length === before)
+  turnStart(h, sid, 1)
+  const active = await tool.execute({ name: '微笑' })
+  check('B-2 工具出站：绑定活动回合时放行', active.sent === true && h.server.sent.length === before + 1)
+  turnEnd(h, sid, 1)
+  const afterTurn = await tool.execute({ name: '微笑' })
+  check('B-2 工具出站：回合结束后再次被拦截', afterTurn.sent === false && h.server.sent.length === before + 1)
+  h.dispose()
+}
+
+// ---------------------------------------------------------------- B-3 lazy name learning
+console.log('\n# B-3 first text @ with only a short alias')
+{
+  const h = makeHarness({ mentionAliases: ['小鲸'] })
+  await h.sendGroup({ text: '@小鲸鱼 /status', groupId: 100000001, atMe: false })
+  check('B-3 首条 @小鲸鱼 先学登录昵称再最长匹配', h.server.sent.some((item) => h.sentText(item).includes('QQ 桥状态')) && !h.sessionOf('@小鲸鱼 /status'))
+  h.dispose()
+}
+{
+  const h = makeHarness({ allowAllChats: true, allowGroups: [100000009], mentionAliases: [] })
+  await h.sendGroup({ text: '@群A名片 /status', groupId: 100000001, atMe: false })
+  check('B-3 全局放行且群不在 allowGroups 时仍学习当前群名片', h.server.sent.some((item) => h.sentText(item).includes('QQ 桥状态')) && !h.sessionOf('@群A名片 /status'))
+  h.dispose()
+}
+
+// ---------------------------------------------------------------- B-4 quote opportunity timing
+console.log('\n# B-4 quote opportunity: rate limit, forward card, parallel text')
+{
+  const h = makeHarness({ rateLimitEnabled: true, rateLimitMaxReplies: 1, rateLimitWindowSeconds: 5 })
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  const id = await h.sendGroup({ text: '限流后引用', groupId: 100000001, atMe: false })
+  const sid = h.sessionOf('限流后引用').sessionId
+  h.bridge.replyTimes.set('g:100000001', [Date.now()])
+  turnStart(h, sid, 1)
+  assistant(h, sid, '第一条被限流的回答')
+  await sleep(60)
+  check('B-4 第一条被限流时不消耗引用机会', h.server.sent.length === 0)
+  h.bridge.replyTimes.set('g:100000001', [Date.now() - 60_000])
+  assistant(h, sid, '窗口后续成功的回答')
+  await sleep(60)
+  const sent = h.server.sent.at(-1)
+  check('B-4 窗口后的首条实际送达文本获得引用', sent?.segments?.[0]?.type === 'reply' && sent?.segments?.[0]?.data?.id === id && h.sentText(sent).includes('窗口后'))
+  turnEnd(h, sid, 1)
+  h.dispose()
+}
+{
+  const h = makeHarness({ forwardLongReplies: true, forwardThresholdChars: 600 })
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  const id = await h.sendGroup({ text: '卡片后引用', groupId: 100000001, atMe: false })
+  const sid = h.sessionOf('卡片后引用').sessionId
+  turnStart(h, sid, 1)
+  assistant(h, sid, '长'.repeat(700))
+  await waitFor(() => h.server.forwardSent.length === 1, 1000)
+  check('B-4 首条超长文本走合并转发', h.server.forwardSent.length === 1 && h.server.sent.length === 0)
+  assistant(h, sid, '卡片后的普通文本')
+  await sleep(60)
+  const sent = h.server.sent.at(-1)
+  check('B-4 合并卡片不消耗引用机会，后续普通文本带引用', sent?.segments?.[0]?.type === 'reply' && sent?.segments?.[0]?.data?.id === id)
+  turnEnd(h, sid, 1)
+  h.dispose()
+}
+{
+  const h = makeHarness()
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '并行文本', groupId: 100000001, atMe: false })
+  const sid = h.sessionOf('并行文本').sessionId
+  turnStart(h, sid, 1)
+  assistant(h, sid, '并行回答一')
+  assistant(h, sid, '并行回答二')
+  await sleep(100)
+  const replies = h.server.sent.slice(-2)
+  check('B-4 并行消息只有第一条带引用，不重复占用', replies.length === 2 && replies[0].segments[0]?.type === 'reply' && replies[1].segments.every((x) => x.type !== 'reply'))
+  turnEnd(h, sid, 1)
+  h.dispose()
+}
+
+console.log('\n# disconnect / reconnect clears the old ticket')
+{
+  const h = makeHarness()
+  const os = overrideStore(h)
+  os.saveChange({ groupId: '100000001', generation: '', revision: 0, set: { replyOnlyWhenMentioned: false, quoteReplyEnabled: true } })
+  await h.sendGroup({ text: '断开前问题', groupId: 100000001, atMe: false })
+  const oldSid = h.sessionOf('断开前问题').sessionId
+  turnStart(h, oldSid, 1)
+  h.server.emit('bot-disconnect', h.server.socket)
+  await sleep(25)
+  const before = h.server.sent.length
+  assistant(h, oldSid, '旧会话迟到回复')
+  await sleep(50)
+  check('断开后旧会话迟到回复不发送', h.server.sent.length === before)
+  h.server.emit('bot-connect', h.server.socket)
+  const idNew = await h.sendGroup({ text: '断开后的新问题', groupId: 100000001, atMe: false })
+  const newRecord = h.sessionOf('断开后的新问题')
+  const newSid = newRecord?.sessionId
+  turnStart(h, newSid, 1)
+  assistant(h, newSid, '断开后的新回答')
+  await sleep(60)
+  const sent = h.server.sent.at(-1)
+  check('断开重连后新会话票据正确引用新消息', newSid && newSid !== oldSid && sent?.segments?.[0]?.type === 'reply' && sent?.segments?.[0]?.data?.id === idNew)
+  turnEnd(h, newSid, 1)
   h.dispose()
 }
 
