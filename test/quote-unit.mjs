@@ -200,20 +200,29 @@ config.quoteReplyEnabled = true
 const modelTraceId = 't-model-1'
 const modelMessageId = 'm-model-1'
 bridge.traceMessageId.set(modelTraceId, modelMessageId)
-bridge.agents.set('qq-quotetest', {
+const modelEntry = {
   key: 'g:2002',
   sessionId: 'qq-quotetest',
   route: { bot: server.socket, messageType: 'group', targetId: 2002 },
   lastTraceId: modelTraceId,
-  pendingTurns: [],
-  turnActive: true,
-  currentTurnInjected: false,
-  turnSuppressedReply: false,
+  pendingTurns: [], currentTurnTicket: null, currentTurnInjected: false,
+  currentTurnStarted: false, currentTurnQuoteUsed: false, identityUncertain: false,
+  turnBinding: 'idle', turnSyncState: 'synced', turnActive: false, turnSuppressedReply: false,
+}
+bridge.agents.set('qq-quotetest', modelEntry)
+const modelTicket = (quoteReplyEnabled) => ({
+  ticketId: `ticket-${Math.random().toString(36).slice(2)}`,
+  messageId: modelMessageId, messageType: 'group', groupId: 2002,
+  quoteReplyEnabled, injected: false, replayed: false, injectionProtected: false,
+  traceId: modelTraceId, at: Date.now(),
 })
 const beforeModel = server.sent.length
+modelEntry.pendingTurns.push(modelTicket(true))
+for (const handler of sessionHandlers) handler({ id: 'qq-quotetest' }, { type: 'turn/start', data: { turn: 1 } })
 for (const handler of sessionHandlers) {
   handler({ id: 'qq-quotetest' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '模型回答' }] } } })
 }
+for (const handler of sessionHandlers) handler({ id: 'qq-quotetest' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
 await new Promise((resolve) => setTimeout(resolve, 60))
 const modelSent = server.sent.slice(beforeModel)
 check('★★模型回答也带引用（命令路径之外的那条出站路径）',
@@ -226,9 +235,12 @@ check('★★模型回答也带引用（命令路径之外的那条出站路径�
 config.quoteReplyEnabled = false
 bridge.traceMessageId.set(modelTraceId, modelMessageId)
 const beforeModelOff = server.sent.length
+modelEntry.pendingTurns.push(modelTicket(false))
+for (const handler of sessionHandlers) handler({ id: 'qq-quotetest' }, { type: 'turn/start', data: { turn: 2 } })
 for (const handler of sessionHandlers) {
   handler({ id: 'qq-quotetest' }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '关掉后的模型回答' }] } } })
 }
+for (const handler of sessionHandlers) handler({ id: 'qq-quotetest' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
 await new Promise((resolve) => setTimeout(resolve, 60))
 const modelOff = server.sent.slice(beforeModelOff)
 check('模型回答同样受开关控制（关掉就不挂引用）',
