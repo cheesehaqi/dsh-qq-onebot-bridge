@@ -39,27 +39,45 @@ function botAdminState(row) {
   }
 }
 
-function warningsFor({ snapshot, gc, loadSource, recoveryPending, load, storeState, hints }) {
+function warningsFor({ snapshot, gc, loadSource, loadError, recoveryPending, awaitingLoad, load, storeState, hints, botOnline }) {
   const warnings = []
   if (snapshot.staleReason) warnings.push(snapshot.staleReason)
   if (gc?.globalBehavior?.botQq === 0) {
     warnings.push('botQq=0：机器人 QQ 尚未配置，所有群消息都会被当作 @ 了机器人；请先在插件配置里填写 botQq')
   }
-  if (recoveryPending) warnings.push(`群覆盖需要恢复：${gc?.loadError || storeState?.loadError || loadSource || '主文件不可用'}`)
+  if (recoveryPending) warnings.push(`群覆盖需要恢复：${loadError || storeState?.loadError || loadSource || '主文件不可用'}`)
+  if (awaitingLoad) warnings.push(load?.detail || '已恢复，等待桥加载；不要重复恢复')
   if (load?.key === 'not-loaded') warnings.push(load.detail)
+  if (botOnline === false) warnings.push('QQ 账号当前离线（桥进程仍在运行）；群配置可以继续编辑保存，但消息收发暂不可用')
   if (hints && hints.allowAllChats === true) warnings.push('allowAllChats=true：群白名单当前不限制准入，页面按“全局放行”显示')
   return warnings
 }
 
+function defaultPidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
 /**
- * Inspect one bridge runtime snapshot. A usable gate requires all three:
- * runtime snapshot fresh, groupConfig present, and its canonical global hash
- * valid and internally consistent.
+ * Inspect one bridge runtime snapshot. A usable gate requires all of:
+ * snapshot fresh (not future/stopped), bridge process still alive, groupConfig
+ * present, and its canonical global hash valid and internally consistent.
  */
-export function inspectRuntimeSnapshot(runtime, { now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS } = {}) {
+export function inspectRuntimeSnapshot(runtime, { now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS, pidAlive = null } = {}) {
   const updatedAt = Number(runtime?.updatedAt) || 0
   const ageSeconds = updatedAt > 0 ? Math.max(0, Math.round((now - updatedAt) / 1000)) : -1
   const available = Boolean(runtime) && typeof runtime === 'object' && Object.keys(runtime).length > 0
+  const stopped = Boolean(available && (runtime?.stopped === true || runtime?.state === 'stopped' || runtime?.bridgeStopped === true))
+  const futureTooFar = available && updatedAt > 0 && updatedAt > now + 5000
+  const pid = Number(runtime?.pid)
+  let pidAliveState = null
+  if (available && Number.isSafeInteger(pid) && pid > 0) {
+    try { pidAliveState = (typeof pidAlive === 'function' ? pidAlive : defaultPidAlive)(pid) } catch { pidAliveState = null }
+  }
   const groupConfig = runtime?.groupConfig && isObject(runtime.groupConfig) ? runtime.groupConfig : null
   let globalBehavior = null
   let globalBehaviorHash = ''
@@ -81,22 +99,27 @@ export function inspectRuntimeSnapshot(runtime, { now = Date.now(), freshWindowM
       globalBehaviorKnown = true
     }
   }
-  const timeFresh = available && updatedAt > 0 && now - updatedAt <= freshWindowMs
+  const timeFresh = available && updatedAt > 0 && !futureTooFar && now - updatedAt <= freshWindowMs
   let staleReason = ''
   if (!available) staleReason = '没有运行快照（桥离线或尚未写出 qq-runtime.json）'
+  else if (stopped) staleReason = '桥已停机：本实例快照已失效，不能预览或写入群配置'
+  else if (pidAliveState === false) staleReason = `桥进程已退出（PID ${pid}），运行快照不再可信`
   else if (!groupConfig) staleReason = '运行快照缺少 groupConfig（桥版本可能过旧或尚未刷新）'
   else if (!globalBehaviorKnown) staleReason = `群配置全局快照无效：${globalIssue}`
+  else if (futureTooFar) staleReason = '运行快照时间戳异常（在未来），拒绝用未来时间判断新鲜度'
   else if (!timeFresh) staleReason = `运行快照已过期（${ageSeconds}s，超过 ${Math.round(freshWindowMs / 1000)}s）；请等待桥刷新后再操作`
   return {
-    available, updatedAt, ageSeconds, freshWindowMs,
-    fresh: Boolean(timeFresh && groupConfig && globalBehaviorKnown),
+    available, updatedAt, ageSeconds, freshWindowMs, stopped, pidAlive: pidAliveState,
+    instanceId: runtime?.instanceId ?? '', pid: Number.isSafeInteger(pid) && pid > 0 ? pid : 0,
+    botOnline: runtime?.botOnline ?? null, botOnlineAt: Number(runtime?.botOnlineAt) || 0,
+    fresh: Boolean(timeFresh && !stopped && pidAliveState !== false && !futureTooFar && groupConfig && globalBehaviorKnown),
     staleReason, groupConfig, globalBehavior, globalBehaviorHash, globalBehaviorKnown, globalIssue,
   }
 }
 
 /** Gate a preview/save/restore request against the current fresh runtime snapshot. */
-export function checkSnapshotGate(runtime, { requestHash = '', now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS } = {}) {
-  const snapshot = inspectRuntimeSnapshot(runtime, { now, freshWindowMs })
+export function checkSnapshotGate(runtime, { requestHash = '', now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS, pidAlive = null } = {}) {
+  const snapshot = inspectRuntimeSnapshot(runtime, { now, freshWindowMs, pidAlive })
   if (!snapshot.fresh) {
     return { ...fail('snapshot-stale', snapshot.staleReason || '运行快照不可用'), status: 409, snapshot }
   }
@@ -113,7 +136,7 @@ export function checkSnapshotGate(runtime, { requestHash = '', now = Date.now(),
 }
 
 /** Pure group page model: one row per REAL group id, even when user sessions split a group. */
-export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS, storeState = null } = {}) {
+export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS, storeState = null, pidAlive = null } = {}) {
   const features = runtime?.features ?? {}
   const sessions = (Array.isArray(runtime?.sessions) ? runtime.sessions : []).filter((session) => session && typeof session === 'object')
   const jobs = (Array.isArray(runtime?.jobs?.broadcast) ? runtime.jobs.broadcast : []).filter((job) => job && typeof job === 'object')
@@ -126,10 +149,18 @@ export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GR
   const allowUsersKnown = Array.isArray(allowUsersRaw)
   const allowUsers = allowUsersKnown ? allowUsersRaw.map(String) : []
   const allowUsersPrivateOnly = hints?.allowUsersPrivateOnly === true
-  const snapshot = inspectRuntimeSnapshot(runtime, { now, freshWindowMs })
+  const snapshot = inspectRuntimeSnapshot(runtime, { now, freshWindowMs, pidAlive })
   const gc = snapshot.groupConfig
   const fileOverrides = storeState && isObject(storeState.document?.groups) ? storeState.document.groups : null
-  const overrides = fileOverrides ?? (gc?.overrides && isObject(gc.overrides) ? gc.overrides : null)
+  const gcFault = Boolean(gc && (gc.recoveryPending === true || ['backup-temp', 'memory-after-missing', 'memory-after-corrupt', 'none-invalid'].includes(gc.loadSource)))
+  const storeDiskUnhealthy = Boolean(storeState && (storeState.mainState === 'invalid' ||
+    (storeState.mainState === 'missing' && gc && gc.loadSource !== 'missing')))
+  // If the bridge is holding a recovered-in-memory snapshot, its loaded overrides
+  // are authoritative; a cold control store may only have an older backup.
+  const bridgeAuthoritative = Boolean(gc && (gcFault || storeDiskUnhealthy))
+  const overrides = bridgeAuthoritative
+    ? (gc?.overrides && isObject(gc.overrides) ? gc.overrides : null)
+    : (fileOverrides ?? (gc?.overrides && isObject(gc.overrides) ? gc.overrides : null))
   const globalFive = snapshot.globalBehavior
   const botAdmin = new Map((Array.isArray(runtime?.botAdmin) ? runtime.botAdmin : []).map((row) => [String(row?.groupId ?? ''), row]))
   const switches = [
@@ -262,27 +293,36 @@ export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GR
   const loadedRevision = gc?.loadedRevision ?? null
   const savedGeneration = store ? (store.savedGeneration ?? null) : (gc?.savedGeneration ?? null)
   const savedRevision = store ? (store.savedRevision ?? null) : (gc?.savedRevision ?? null)
-  const loadSource = store?.source ?? gc?.loadSource ?? ''
-  const loadError = store?.loadError ?? gc?.loadError ?? ''
+  const bridgeLoadSource = gc?.loadSource ?? ''
+  const bridgeLoadError = gc?.loadError ?? ''
+  const fileSource = store?.source ?? ''
+  const loadSource = bridgeLoadSource || fileSource
+  const loadError = bridgeLoadError || (store?.loadError ?? '')
+  const bridgeRecoveryPending = Boolean(gc?.recoveryPending === true ||
+    ['backup-temp', 'memory-after-missing', 'memory-after-corrupt', 'none-invalid'].includes(bridgeLoadSource))
+  const fileRecoveryPending = Boolean(store?.recoveryPending === true ||
+    ['backup-temp', 'memory-after-missing', 'memory-after-corrupt', 'none-invalid'].includes(fileSource))
   const fileLostAfterLoad = Boolean(store && gc && gc.loadSource === 'file' && store.mainState && store.mainState !== 'valid')
-  const recoveryPending = Boolean(store?.recoveryPending === true || gc?.recoveryPending === true ||
-    fileLostAfterLoad || ['backup-temp', 'memory-after-missing', 'memory-after-corrupt', 'none-invalid'].includes(loadSource))
-  const loadedMatchesSaved = savedGeneration !== null && savedRevision !== null &&
-    loadedGeneration === savedGeneration && loadedRevision === savedRevision
+  const diskHealthy = store
+    ? Boolean(store.mainState === 'valid' || (store.mainState === 'missing' && fileSource === 'missing' && !bridgeRecoveryPending && !fileLostAfterLoad))
+    : Boolean(!gc || bridgeLoadSource === 'file' || bridgeLoadSource === 'missing')
+  const awaitingBridgeLoad = Boolean(store && diskHealthy && bridgeRecoveryPending)
+  const recoveryPending = Boolean(!awaitingBridgeLoad && (bridgeRecoveryPending || fileRecoveryPending || fileLostAfterLoad))
   let load
   if (!snapshot.available) load = { key: 'bridge-offline', label: '桥离线 / 无运行快照', detail: snapshot.staleReason }
   else if (!gc) load = { key: 'snapshot-old', label: '快照不支持群配置', detail: '运行快照缺少 groupConfig，请更新桥插件或等待快照刷新' }
   else if (!snapshot.globalBehaviorKnown) load = { key: 'snapshot-invalid', label: '全局配置快照无效', detail: snapshot.globalIssue }
   else if (!snapshot.fresh) load = { key: 'snapshot-stale', label: '快照过期', detail: snapshot.staleReason }
-  else if (recoveryPending) load = { key: 'recovery-pending', label: '需要恢复', detail: loadError || gc.loadError || '主覆盖文件缺失或损坏，请先显式恢复/重建' }
+  else if (awaitingBridgeLoad) load = { key: 'awaiting-load', label: '已恢复，等待桥加载', detail: `主文件已健康（${savedGeneration}/${savedRevision}），桥仍报告 ${loadedGeneration ?? '—'}/${loadedRevision ?? '—'}（${bridgeLoadSource}）；请等桥刷新，不要重复恢复` }
+  else if (recoveryPending) load = { key: 'recovery-pending', label: '需要恢复', detail: bridgeLoadError || store?.loadError || '主覆盖文件缺失或损坏，请先显式恢复/重建' }
   else if (savedGeneration !== null && savedRevision !== null && (loadedGeneration !== savedGeneration || loadedRevision !== savedRevision)) {
     load = { key: 'not-loaded', label: '保存后尚未生效', detail: `文件已到 ${savedGeneration}/${savedRevision}，桥仍加载 ${loadedGeneration ?? '—'}/${loadedRevision ?? '—'}；等桥刷新或下一条消息后再看` }
   } else if (loadSource === 'file') load = { key: 'effective', label: '已加载生效', detail: `已加载 ${loadedGeneration}/${loadedRevision}` }
   else if (loadSource === 'missing') load = { key: 'no-overrides', label: '尚无群覆盖，全部继承全局', detail: '首次保存才会创建覆盖文件' }
   else load = { key: 'unknown', label: '状态未知', detail: `loadSource=${loadSource || '—'}` }
 
-  const canEdit = Boolean(snapshot.fresh && gc && !recoveryPending)
-  const canPreview = Boolean(snapshot.fresh && gc)
+  const canEdit = Boolean(snapshot.fresh && gc && diskHealthy && !recoveryPending && !awaitingBridgeLoad)
+  const canPreview = Boolean(snapshot.fresh && gc && !awaitingBridgeLoad)
   const storeRecovery = store ? {
     pending: store.recoveryPending === true,
     source: store.source ?? '',
@@ -293,12 +333,14 @@ export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GR
   } : null
   const recovery = {
     pending: recoveryPending,
-    loadSource,
-    loadError,
+    awaitingLoad: awaitingBridgeLoad,
+    loadSource: bridgeLoadSource,
+    fileSource,
+    loadError: bridgeLoadError || store?.loadError || '',
     mainState: store?.mainState ?? null,
     backupAvailable: null,
-    canRestore: Boolean(snapshot.fresh && snapshot.globalBehaviorKnown),
-    healthy: Boolean(loadSource === 'file' && !store?.recoveryPending),
+    canRestore: Boolean(snapshot.fresh && snapshot.globalBehaviorKnown && !awaitingBridgeLoad),
+    healthy: Boolean(diskHealthy && !awaitingBridgeLoad && !recoveryPending && bridgeLoadSource === 'file'),
   }
   const baseGeneration = store?.document?.generation ?? gc?.loadedGeneration ?? ''
   const baseRevision = store?.document?.revision ?? gc?.loadedRevision ?? 0
@@ -320,14 +362,20 @@ export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GR
       available: snapshot.available, fresh: snapshot.fresh, updatedAt: snapshot.updatedAt,
       ageSeconds: snapshot.ageSeconds, freshWindowSeconds: Math.round(freshWindowMs / 1000),
       staleReason: snapshot.staleReason, globalBehaviorKnown: snapshot.globalBehaviorKnown,
+      stopped: snapshot.stopped, pidAlive: snapshot.pidAlive, instanceId: snapshot.instanceId, pid: snapshot.pid,
+      botOnline: snapshot.botOnline, botOnlineAt: snapshot.botOnlineAt,
+    },
+    bridge: {
+      pid: snapshot.pid, instanceId: snapshot.instanceId, pidAlive: snapshot.pidAlive, stopped: snapshot.stopped,
+      botOnline: snapshot.botOnline, botOnlineAt: snapshot.botOnlineAt,
     },
     globalBehavior: snapshot.globalBehavior,
     globalBehaviorHash: snapshot.globalBehaviorHash,
     globalBehaviorHashVersion: gc?.globalBehaviorHashVersion ?? null,
     globalBehaviorHashAlgorithm: gc?.globalBehaviorHashAlgorithm ?? null,
-    load: { ...load, loadedGeneration, loadedRevision, loadedAt: gc?.loadedAt ?? null, savedGeneration, savedRevision, loadSource, loadError, recoveryPending },
+    load: { ...load, loadedGeneration, loadedRevision, loadedAt: gc?.loadedAt ?? null, savedGeneration, savedRevision, loadSource: bridgeLoadSource, loadError: bridgeLoadError, recoveryPending: gc?.recoveryPending === true, fileSource, mainState: store?.mainState ?? null, bridgeRecoveryPending, awaitingLoad: awaitingBridgeLoad },
     savedGeneration, savedRevision, loadedGeneration, loadedRevision,
-    loadedAt: gc?.loadedAt ?? null, loadSource, loadError, recoveryPending,
+    loadedAt: gc?.loadedAt ?? null, loadSource: bridgeLoadSource, loadError: bridgeLoadError, fileSource, mainState: store?.mainState ?? null, recoveryPending, awaitingLoad: awaitingBridgeLoad,
     saved: { generation: savedGeneration, revision: savedRevision },
     loaded: { generation: loadedGeneration, revision: loadedRevision },
     recovery,
@@ -335,7 +383,7 @@ export function groupsConfigView(runtime, { now = Date.now(), freshWindowMs = GR
     base: { generation: baseGeneration, revision: baseRevision, globalBehaviorHash: snapshot.globalBehaviorHash },
     canEdit,
     canPreview,
-    warnings: warningsFor({ snapshot, gc, loadSource, recoveryPending, load, storeState: store, hints }),
+    warnings: warningsFor({ snapshot, gc, loadSource: bridgeLoadSource, loadError: bridgeLoadError, recoveryPending, awaitingLoad: awaitingBridgeLoad, load, storeState: store, hints, botOnline: runtime?.botOnline }),
   }
 }
 
@@ -355,9 +403,9 @@ function normalizeChangeRequest(input) {
   return { ok: true, change, globalBehaviorHash }
 }
 
-function currentCredentials(store, readRuntime, now, freshWindowMs) {
+function currentCredentials(store, readRuntime, now, freshWindowMs, pidAlive = null) {
   const state = store.readState()
-  const snapshot = inspectRuntimeSnapshot(readRuntime(), { now, freshWindowMs })
+  const snapshot = inspectRuntimeSnapshot(readRuntime(), { now, freshWindowMs, pidAlive })
   return {
     generation: state.document?.generation ?? null,
     revision: state.document?.revision ?? null,
@@ -378,6 +426,49 @@ function mapStoreError(result) {
   return { ...result, code }
 }
 
+function statusForStoreCode(code, fallback = 409) {
+  if (code === 'invalid-change' || code === 'invalid-document') return 400
+  if (code === 'lock-busy') return 423
+  if (['credential-conflict', 'override-revision-conflict', 'recovery-required', 'recovery-confirmation-required',
+    'recovery-confirmation-stale', 'backup-invalid', 'no-recovery-needed'].includes(code)) return 409
+  return fallback
+}
+
+const shortAuditValue = (value) => {
+  if (value === undefined) return 'inherit'
+  const text = JSON.stringify(value)
+  return text.length > 80 ? text.slice(0, 80) + '…' : text
+}
+
+function auditSummary(result) {
+  const fields = Array.isArray(result?.changedFields) ? result.changedFields : []
+  if (fields.length === 0) return ''
+  const before = isObject(result.groupBefore) ? result.groupBefore : {}
+  const after = isObject(result.groupAfter) ? result.groupAfter : {}
+  return fields.map((field) => {
+    if (!GROUP_OVERRIDE_FIELDS.includes(field)) return ''
+    const b = Object.hasOwn(before, field) ? `本群覆盖=${shortAuditValue(before[field])}` : '继承全局'
+    const a = Object.hasOwn(after, field) ? `本群覆盖=${shortAuditValue(after[field])}` : '继承全局'
+    return `${field}{${b}->${a}}`
+  }).filter(Boolean).join(';')
+}
+
+function requestedAuditFields(input) {
+  const fields = []
+  if (isObject(input?.set)) for (const field of Object.keys(input.set)) if (GROUP_OVERRIDE_FIELDS.includes(field)) fields.push(`set:${field}`)
+  if (Array.isArray(input?.unset)) for (const field of input.unset) if (GROUP_OVERRIDE_FIELDS.includes(field)) fields.push(`unset:${field}`)
+  if (input?.clearGroup === true) fields.push('clearGroup')
+  return [...new Set(fields)].join(',')
+}
+
+function auditGroupId(input) {
+  return canonicalGroupId(input?.groupId) || ''
+}
+
+function auditHash(value) {
+  return typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value) ? value : ''
+}
+
 /**
  * Create the console-facing service. `readRuntime()` must return the supervisor
  * runtime() shape (updatedAt + groupConfig). All writes use the long-lived store
@@ -385,7 +476,7 @@ function mapStoreError(result) {
  */
 export function createGroupConfigService({
   store, readRuntime, now = () => Date.now(), freshWindowMs = GROUP_SNAPSHOT_FRESH_MS,
-  auditFile = '', logger = console,
+  auditFile = '', logger = console, pidAlive = null,
 } = {}) {
   if (!store) throw new Error('createGroupConfigService requires a GroupOverrideStore')
   if (typeof readRuntime !== 'function') throw new Error('createGroupConfigService requires readRuntime')
@@ -396,34 +487,62 @@ export function createGroupConfigService({
       logger?.warn?.(`group override audit failed: ${error.message}`)
     }
   }
-  const preflight = (hash) => () => {
-    const gate = checkSnapshotGate(readRuntime(), { requestHash: hash, now: now(), freshWindowMs })
+  const auditRejected = (op, input, code, reason) => {
+    void reason
+    audit(`group-override-${op}`, `FAILED group=${auditGroupId(input)} revIn=${Number.isSafeInteger(input?.revision) ? input.revision : ''} fields=${requestedAuditFields(input)} hash=${auditHash(input?.globalBehaviorHash)} code=${code}`)
+  }
+  const gateFor = (hash) => checkSnapshotGate(readRuntime(), { requestHash: hash, now: now(), freshWindowMs, pidAlive })
+  const preflightGate = (hash) => () => {
+    const gate = gateFor(hash)
     return gate.ok ? { ok: true } : { ok: false, status: gate.status, code: gate.code, reason: gate.reason }
+  }
+  /**
+   * Ordinary save/clear must also reject a disk that disappeared/corrupted after
+   * the bridge had loaded it. This runs INSIDE the Store lock and combines the
+   * fresh bridge load record with the current disk state, so a cold control
+   * Store cannot mistake a lost file for a legitimate first save.
+   */
+  const preflightChange = (hash) => () => {
+    const gate = gateFor(hash)
+    if (!gate.ok) return { ok: false, status: gate.status, code: gate.code, reason: gate.reason }
+    const gc = gate.snapshot.groupConfig
+    const disk = store.inspectFile(store.file)
+    const bridgeBad = Boolean(gc?.recoveryPending === true ||
+      ['memory-after-missing', 'memory-after-corrupt', 'backup-temp', 'none-invalid'].includes(gc?.loadSource))
+    const loadedEver = Boolean(gc && ((gc.loadedRevision !== null && gc.loadedRevision !== undefined) || gc.loadedGeneration !== null && gc.loadedGeneration !== undefined ||
+      ['file', 'backup-temp', 'memory-after-missing', 'memory-after-corrupt', 'none-invalid'].includes(gc.loadSource)))
+    const diskLostAfterLoad = Boolean(loadedEver && gc?.loadSource !== 'missing' && disk.state !== 'valid')
+    if (bridgeBad || diskLostAfterLoad) {
+      return {
+        ok: false, status: 409, code: 'recovery-required',
+        reason: '桥已加载过群覆盖，但当前主文件缺失或损坏；普通保存/清除已拒绝，请显式恢复/重建',
+      }
+    }
+    return { ok: true }
   }
   const attachCurrent = (result) => {
     if (result.ok !== false || result.status !== 409) return result
-    return { ...result, current: currentCredentials(store, readRuntime, now(), freshWindowMs) }
+    return { ...result, current: currentCredentials(store, readRuntime, now(), freshWindowMs, pidAlive) }
   }
 
   const getGroups = () => {
     let state = null
     try { state = store.readState() } catch (error) {
-      return { ok: true, ...groupsConfigView(readRuntime(), { now: now(), freshWindowMs, storeState: null }), stateError: error.message }
+      return { ok: true, ...groupsConfigView(readRuntime(), { now: now(), freshWindowMs, storeState: null, pidAlive }), stateError: error.message }
     }
-    const view = groupsConfigView(readRuntime(), { now: now(), freshWindowMs, storeState: state })
+    const view = groupsConfigView(readRuntime(), { now: now(), freshWindowMs, storeState: state, pidAlive })
     view.recovery.backupAvailable = store.inspectFile(store.backupFile).state === 'valid'
-    view.recovery.healthy = state.source === 'file' && state.mainState === 'valid'
     return { ok: true, ...view }
   }
 
   const preview = (input) => {
     const req = normalizeChangeRequest(input)
     if (!req.ok) return { ...req, status: 400 }
-    const gate = checkSnapshotGate(readRuntime(), { requestHash: req.globalBehaviorHash, now: now(), freshWindowMs })
+    const gate = gateFor(req.globalBehaviorHash)
     if (!gate.ok) return gate
     const state = store.readState()
     const applied = previewGroupChange({ ...gate.snapshot.globalBehavior }, state.document, req.change, { now: new Date(now()) })
-    if (!applied.ok) return attachCurrent({ ...mapStoreError(applied), status: applied.status ?? 409 })
+    if (!applied.ok) return attachCurrent({ ...mapStoreError(applied), status: applied.status ?? statusForStoreCode(applied.code) })
     return {
       ok: true,
       previewOnly: true,
@@ -447,78 +566,104 @@ export function createGroupConfigService({
 
   const applyChange = (input, { operation = 'save' } = {}) => {
     const req = normalizeChangeRequest(input)
-    if (!req.ok) return { ...req, status: 400 }
-    const result = store.saveChange(req.change, { updatedBy: 'console', preflight: preflight(req.globalBehaviorHash) })
+    if (!req.ok) {
+      auditRejected(operation, input, req.code ?? 'invalid-change', req.reason)
+      return { ...req, status: 400 }
+    }
+    const result = store.saveChange(req.change, { updatedBy: 'console', preflight: preflightChange(req.globalBehaviorHash) })
     const mapped = attachCurrent(mapStoreError(result))
     const groupId = canonicalGroupId(req.change.groupId) || String(req.change.groupId ?? '')
     const op = req.change.clearGroup === true ? 'clear-group' : (operation === 'clear' ? 'clear' : 'save')
-    audit(`group-override-${op}`, `${mapped.ok ? 'OK' : 'FAILED'} group=${groupId} gen=${req.change.generation} revIn=${req.change.revision} revOut=${mapped.revision ?? ''} fields=${[...(mapped.changedFields ?? [])].join(',')} hash=${req.globalBehaviorHash}${mapped.code ? ` code=${mapped.code}` : ''}${mapped.reason ? ` reason=${String(mapped.reason).slice(0, 160)}` : ''}`)
+    audit(`group-override-${op}`, `${mapped.ok ? 'OK' : 'FAILED'} group=${groupId} gen=${mapped.ok ? (mapped.generation ?? '') : ''} revIn=${req.change.revision} revOut=${mapped.revision ?? ''} fields=${[...(mapped.changedFields ?? [])].join(',')} hash=${auditHash(req.globalBehaviorHash)}${mapped.ok ? ` changes=${auditSummary(mapped)}` : ''}${mapped.code ? ` code=${mapped.code}` : ''}`)
     return mapped
   }
 
   const save = (input) => applyChange(input, { operation: 'save' })
 
   const clear = (input) => {
-    if (!isObject(input)) return { ok: false, status: 400, code: 'invalid-change', reason: '变更必须是对象' }
-    const request = { ...input }
-    let hasClear = false
-    if (request.clearGroup === true) {
-      hasClear = true
-      delete request.set
-      delete request.unset
-      request.clearGroup = true
-    } else {
-      const unset = Array.isArray(request.unset) ? request.unset
-        : Array.isArray(request.fields) ? request.fields
-          : typeof request.field === 'string' ? [request.field] : null
-      if (unset !== null) { request.unset = unset; delete request.fields; delete request.field; hasClear = true }
+    if (!isObject(input)) {
+      auditRejected('clear', input, 'invalid-change', '变更必须是对象')
+      return { ok: false, status: 400, code: 'invalid-change', reason: '变更必须是对象' }
     }
-    if (!hasClear) return { ok: false, status: 400, code: 'invalid-change', reason: '清除需要 clearGroup:true、unset 或 fields' }
+    const request = { ...input }
+    if (request.fields !== undefined || request.field !== undefined) {
+      if (request.unset !== undefined) {
+        auditRejected('clear', input, 'invalid-change', 'unset 与 fields 不能同时提供')
+        return { ok: false, status: 400, code: 'invalid-change', reason: 'unset 与 fields 不能同时提供' }
+      }
+      const unset = Array.isArray(request.fields) ? request.fields
+        : typeof request.field === 'string' ? [request.field] : request.fields
+      if (unset !== undefined) request.unset = unset
+      delete request.fields
+      delete request.field
+    }
+    const hasClear = request.clearGroup === true ||
+      (Array.isArray(request.unset) && request.unset.length > 0)
+    if (!hasClear) {
+      auditRejected('clear', input, 'invalid-change', '清除需要 clearGroup:true、unset 或 fields')
+      return { ok: false, status: 400, code: 'invalid-change', reason: '清除需要 clearGroup:true、unset 或 fields' }
+    }
     return applyChange(request, { operation: 'clear' })
   }
 
   const restore = (input = {}) => {
-    if (!isObject(input)) return { ok: false, status: 400, code: 'invalid-change', reason: '恢复请求必须是对象' }
+    if (!isObject(input)) {
+      auditRejected('restore', input, 'invalid-change', '恢复请求必须是对象')
+      return { ok: false, status: 400, code: 'invalid-change', reason: '恢复请求必须是对象' }
+    }
     const hash = typeof input.globalBehaviorHash === 'string' ? input.globalBehaviorHash : ''
-    if (hash === '') return { ok: false, status: 400, code: 'invalid-change', reason: '缺少 globalBehaviorHash' }
-    const earlyGate = checkSnapshotGate(readRuntime(), { requestHash: hash, now: now(), freshWindowMs })
+    if (hash === '') {
+      auditRejected('restore', input, 'invalid-change', '缺少 globalBehaviorHash')
+      return { ok: false, status: 400, code: 'invalid-change', reason: '缺少 globalBehaviorHash' }
+    }
+    const rawSource = input.source
+    if (rawSource !== undefined && rawSource !== null && rawSource !== '' && rawSource !== 'backup' && rawSource !== 'empty') {
+      auditRejected('restore', input, 'invalid-change', `恢复来源非法：${String(rawSource).slice(0, 40)}`)
+      return { ok: false, status: 400, code: 'invalid-change', reason: '恢复来源只能是 backup 或 empty' }
+    }
+    const earlyGate = gateFor(hash)
     if (!earlyGate.ok) {
-      audit('group-override-restore', `FAILED code=${earlyGate.code} hash=${hash} reason=${String(earlyGate.reason).slice(0, 160)}`)
+      auditRejected('restore', input, earlyGate.code, earlyGate.reason)
       return earlyGate
     }
     const state = store.readState()
     const healthy = state.source === 'file'
     const backupState = store.inspectFile(store.backupFile).state
-    const source = input.source === 'backup' ? 'backup' : input.source === 'empty' ? 'empty' : (backupState === 'valid' ? 'backup' : 'empty')
-    const options = { source, preflight: preflight(hash) }
+    const source = rawSource === 'backup' ? 'backup' : rawSource === 'empty' ? 'empty' : (backupState === 'valid' ? 'backup' : 'empty')
+    const options = { source, preflight: preflightGate(hash) }
     if (healthy) {
       options.generation = input.generation !== undefined ? input.generation : input.baseGeneration
       options.revision = input.revision !== undefined ? input.revision : input.baseRevision
     } else {
       let confirmationId = typeof input.confirmationId === 'string' ? input.confirmationId : ''
       if (confirmationId === '') {
+        if (input.confirm === true) {
+          auditRejected('restore', input, 'recovery-confirmation-required', 'rejected confirm-only')
+          return {
+            ok: false, status: 409, code: 'recovery-confirmation-required',
+            reason: '不接受只带 confirm:true 的单步恢复；请先取得绑定当前故障、备份与来源的一次性 confirmationId，再提交该票据',
+            current: currentCredentials(store, readRuntime, now(), freshWindowMs, pidAlive),
+          }
+        }
         const issued = store.issueRecoveryConfirmation({ source })
         if (!issued.ok) {
           const mapped = attachCurrent(mapStoreError(issued))
-          audit(`group-override-restore`, `FAILED code=${mapped.code} hash=${hash} reason=${String(mapped.reason).slice(0, 160)}`)
+          auditRejected('restore', input, mapped.code, mapped.reason)
           return mapped
         }
-        if (input.confirm !== true) {
-          audit('group-override-restore', `CONFIRMATION-REQUIRED source=${source} hash=${hash}`)
-          return {
-            ok: false, status: 409, code: 'recovery-confirmation-required',
-            reason: '主覆盖文件无法可靠读取 revision；已签发本次故障的一次性确认。请确认来源与新代恢复后再次提交 confirmationId（或带 confirm:true 由已确认的界面完成）',
-            confirmationId: issued.confirmationId, source, expiresAt: issued.expiresAt,
-            current: currentCredentials(store, readRuntime, now(), freshWindowMs),
-          }
+        auditRejected('restore', input, 'recovery-confirmation-required', `source=${source}`)
+        return {
+          ok: false, status: 409, code: 'recovery-confirmation-required',
+          reason: '主覆盖文件无法可靠读取 revision；已签发绑定本次故障/备份/来源的一次性确认。请确认来源与新代恢复后只提交该 confirmationId（仅 confirm:true 不会执行恢复）',
+          confirmationId: issued.confirmationId, source, expiresAt: issued.expiresAt,
+          current: currentCredentials(store, readRuntime, now(), freshWindowMs, pidAlive),
         }
-        confirmationId = issued.confirmationId
       }
       options.confirmationId = confirmationId
     }
     const result = store.restore(options)
     const mapped = attachCurrent(mapStoreError(result))
-    audit('group-override-restore', `${mapped.ok ? 'OK' : 'FAILED'} source=${source} healthy=${healthy} genOut=${mapped.generation ?? ''} revOut=${mapped.revision ?? ''} hash=${hash}${mapped.code ? ` code=${mapped.code}` : ''}${mapped.reason ? ` reason=${String(mapped.reason).slice(0, 160)}` : ''}`)
+    audit('group-override-restore', `${mapped.ok ? 'OK' : 'FAILED'} source=${source} healthy=${healthy} genOut=${mapped.generation ?? ''} revOut=${mapped.revision ?? ''} hash=${auditHash(hash)}${mapped.code ? ` code=${mapped.code}` : ''}`)
     return mapped
   }
 

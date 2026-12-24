@@ -913,6 +913,8 @@ export function createSupervisor(config, deps = {}) {
       updatedAt: data.updatedAt,
       ageSeconds: Math.round((now() - (data.updatedAt ?? 0)) / 1000),
       pid: data.pid,
+      instanceId: data.instanceId ?? '',
+      stopped: data.stopped === true,
       version: data.version,
       uptimeSeconds: data.uptimeSeconds,
       sessions: data.sessions ?? [],
@@ -922,6 +924,8 @@ export function createSupervisor(config, deps = {}) {
       games: data.games ?? 0,
       joinsPending: data.joinsPending ?? 0,
       features: data.features ?? {},
+      botOnline: data.botOnline ?? null,
+      botOnlineAt: data.botOnlineAt ?? 0,
       // 离线回放要用线上真实的决策配置（白名单等），随快照一起带出去
       replayHints: data.replay ?? null,
       // v0.9.0：控制台群配置页需要加载状态、覆盖代次/修订号与全局行为哈希

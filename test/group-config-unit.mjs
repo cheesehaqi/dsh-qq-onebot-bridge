@@ -12,7 +12,7 @@ import {
   canonicalGlobalBehavior, hashGlobalBehavior, GLOBAL_BEHAVIOR_HASH_ALGORITHM, GLOBAL_BEHAVIOR_HASH_VERSION,
 } from '../lib/global-behavior.js'
 import {
-  GROUP_SNAPSHOT_FRESH_MS, createGroupConfigService, groupsConfigView, inspectRuntimeSnapshot,
+  GROUP_SNAPSHOT_FRESH_MS, checkSnapshotGate, createGroupConfigService, groupsConfigView, inspectRuntimeSnapshot,
 } from '../control/lib/group-config.mjs'
 import { createControlServer } from '../control/lib/server.mjs'
 import { createSupervisor } from '../control/lib/supervisor.mjs'
@@ -42,7 +42,8 @@ function runtimeFor(store, global = globalBase, extra = {}) {
   const effective = {}
   for (const id of ids) effective[id] = resolveGroupBehavior(global, state.document, id)
   return {
-    updatedAt: now, features: {}, sessions: [], botAdmin: [], jobs: { broadcast: [] },
+    updatedAt: now, pid: process.pid, instanceId: 'test-instance', stopped: false,
+    botOnline: null, botOnlineAt: 0, features: {}, sessions: [], botAdmin: [], jobs: { broadcast: [] },
     replayHints: { ...global },
     groupConfig: {
       loadedGeneration: state.loadedGeneration, loadedRevision: state.loadedRevision,
@@ -116,6 +117,19 @@ function runtimeFor(store, global = globalBase, extra = {}) {
   // botQq warning
   const warnRuntime = { ...runtime, groupConfig: { ...runtime.groupConfig, globalBehavior: { ...globalBase, botQq: 0 }, globalBehaviorHash: hashGlobalBehavior({ ...globalBase, botQq: 0 }) } }
   check('botQq=0 有明确提示', inspectRuntimeSnapshot(warnRuntime, { now: Date.now() }).fresh === true && groupsConfigView(warnRuntime, { now: Date.now() }).warnings.some((w) => w.includes('botQq=0')))
+  const awaitingRuntime = { ...runtime, groupConfig: { ...runtime.groupConfig, loadSource: 'memory-after-missing', recoveryPending: true, loadError: '主覆盖文件缺失', loadedGeneration: 'old-generation', loadedRevision: 1 } }
+  const awaitingView = groupsConfigView(awaitingRuntime, { now: Date.now(), storeState: store.readState() })
+  check('C7 恢复写盘后桥未加载：显示等待加载，停止引导重复恢复', awaitingView.load.key === 'awaiting-load' && awaitingView.load.loadSource === 'memory-after-missing' && awaitingView.recovery.pending === false && awaitingView.recovery.awaitingLoad === true && awaitingView.recovery.healthy === false && awaitingView.canEdit === false)
+  const baseRuntime = runtimeFor(store)
+  const future = inspectRuntimeSnapshot({ ...baseRuntime, updatedAt: baseRuntime.updatedAt + 3_600_000 }, { now: baseRuntime.updatedAt })
+  check('C5 异常未来时间戳被拒绝', future.fresh === false && future.staleReason.includes('未来'))
+  const dead = inspectRuntimeSnapshot(baseRuntime, { now: baseRuntime.updatedAt, pidAlive: () => false })
+  check('C5 桥进程已退出被识别', dead.fresh === false && dead.pidAlive === false && dead.staleReason.includes('已退出'))
+  const stopped = inspectRuntimeSnapshot({ ...baseRuntime, stopped: true }, { now: baseRuntime.updatedAt })
+  check('C5 停桥标记使快照失效', stopped.fresh === false && stopped.staleReason.includes('停机'))
+  const deadGate = checkSnapshotGate(baseRuntime, { requestHash: hashOf(), now: baseRuntime.updatedAt, pidAlive: () => false })
+  check('C5 进程退出时预览/写入 gate 返回 409', deadGate.ok === false && deadGate.status === 409 && deadGate.code === 'snapshot-stale')
+  check('控制台区分桥实例/进程/QQ 在线状态', groupsConfigView(baseRuntime, { now: baseRuntime.updatedAt }).bridge.instanceId === 'test-instance' && groupsConfigView(baseRuntime, { now: baseRuntime.updatedAt }).bridge.pid === process.pid && groupsConfigView(baseRuntime, { now: baseRuntime.updatedAt }).bridge.botOnline === null)
 }
 
 // ---------------------------------------------------------------- preview / save / conflict
@@ -139,6 +153,7 @@ function runtimeFor(store, global = globalBase, extra = {}) {
   const row = after.groups.find((g) => g.groupId === '100000001')
   check('保存后刷新 saved/loaded 与 effective', after.savedRevision === 1 && after.loadedRevision === 1 && after.load.key === 'effective' && row.override?.quoteReplyEnabled === true)
   check('审计记录保存成功且包含字段/群号', readFileSync(auditFile, 'utf8').includes('group-override-save') && readFileSync(auditFile, 'utf8').includes('group=100000001'))
+  check('审计成功记录含前后来源/值摘要', readFileSync(auditFile, 'utf8').includes('changes=') && readFileSync(auditFile, 'utf8').includes('quoteReplyEnabled{继承全局->本群覆盖=true}'))
   const nextBase = { generation: saved.generation, revision: saved.revision }
   const inputB = { groupId: '100000001', ...nextBase, globalBehaviorHash: hashOf(), set: { quoteReplyEnabled: false } }
   const savedB = svc.save(inputB)
@@ -213,8 +228,9 @@ function runtimeFor(store, global = globalBase, extra = {}) {
     runtime = runtimeFor(store)
     const corruptView = svc.getGroups()
     check('主文件损坏+合法备份：保留恢复提示，不自动覆盖', corruptView.load.key === 'recovery-pending' && corruptView.canEdit === false && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8') === '{ broken')
-    const auto = svc.restore({ globalBehaviorHash: hashOf(), source: 'backup', confirm: true })
-    check('显式 confirm 的界面恢复：正式恢复且保留损坏原件到回收站', auto.ok === true && auto.quarantined !== '' && existsSync(auto.quarantined) && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8').includes('version'))
+    const challenged2 = svc.restore({ globalBehaviorHash: hashOf(), source: 'backup' })
+    const auto = svc.restore({ globalBehaviorHash: hashOf(), source: 'backup', confirmationId: challenged2.confirmationId })
+    check('两步票据界面恢复：正式恢复且保留损坏原件到回收站', challenged2.ok === false && challenged2.status === 409 && challenged2.confirmationId && auto.ok === true && auto.quarantined !== '' && existsSync(auto.quarantined) && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8').includes('version'))
   }
   // lock busy -> 423
   const lockFile = join(dir, 'qq-group-overrides.lock')
@@ -236,14 +252,17 @@ function runtimeFor(store, global = globalBase, extra = {}) {
   const svc = createGroupConfigService({ store, readRuntime: () => runtime, now: () => clock })
   const view = svc.getGroups()
   check('T21 损坏且无备份：显示恢复待处理、无备份、禁止普通编辑', view.load.key === 'recovery-pending' && view.recovery.backupAvailable === false && view.canEdit === false)
-  const badSource = svc.restore({ globalBehaviorHash: hashOf(), source: 'backup', confirm: true })
+  const badSource = svc.restore({ globalBehaviorHash: hashOf(), source: 'backup' })
   check('T21 无合法备份时恢复 backup 返回 409 backup-invalid', badSource.ok === false && badSource.status === 409 && /backup-invalid/.test(badSource.code ?? ''))
+  const confirmOnly = svc.restore({ globalBehaviorHash: hashOf(), source: 'empty', confirm: true })
+  check('C2 仅 confirm:true 的单步恢复被拒绝且不自动代签', confirmOnly.ok === false && confirmOnly.status === 409 && confirmOnly.code === 'recovery-confirmation-required' && !confirmOnly.confirmationId && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8') === '{ broken')
   runtime = { ...runtimeFor(store), updatedAt: clock - GROUP_SNAPSHOT_FRESH_MS - 1 }
   const staleRestore = svc.restore({ globalBehaviorHash: hashOf(), source: 'empty', confirm: true })
   check('恢复也要求新鲜快照（否则 409 snapshot-stale）', staleRestore.ok === false && staleRestore.status === 409 && staleRestore.code === 'snapshot-stale')
   runtime = runtimeFor(store)
-  const recovered = svc.restore({ globalBehaviorHash: hashOf(), source: 'empty', confirm: true })
-  check('T21 损坏无备份显式恢复：隔离原件、换代、新代 revision=1', recovered.ok === true && recovered.restoredFrom === 'empty' && recovered.revision === 1 && recovered.quarantined && existsSync(recovered.quarantined) && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8').includes('version'))
+  const corruptTicket = svc.restore({ globalBehaviorHash: hashOf(), source: 'empty' })
+  const recovered = svc.restore({ globalBehaviorHash: hashOf(), source: 'empty', confirmationId: corruptTicket.confirmationId })
+  check('T21 损坏无备份显式恢复：两步票据、隔离原件、换代、新代 revision=1', corruptTicket.ok === false && corruptTicket.confirmationId && recovered.ok === true && recovered.restoredFrom === 'empty' && recovered.revision === 1 && recovered.quarantined && existsSync(recovered.quarantined) && readFileSync(join(dir, 'qq-group-overrides.json'), 'utf8').includes('version'))
 }
 
 // ---------------------------------------------------------------- HTTP status mapping for new routes
