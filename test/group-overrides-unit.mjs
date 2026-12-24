@@ -570,9 +570,45 @@ section('A-3 confirmation source/timeout checks')
   record.createdAt = Date.now() - 11 * 60_000
   const timedOut = s.restore({ source: 'empty', confirmationId: challenge.confirmationId })
   check('恢复确认超过 10 分钟返回 409', timedOut.ok === false && timedOut.code === 'recovery-confirmation-stale' && !readdirSync(d).includes('qq-group-overrides.json'))
-  const again = s.issueRecoveryConfirmation({ source: 'empty' })
+const again = s.issueRecoveryConfirmation({ source: 'empty' })
   const restored = s.restore({ source: 'empty', confirmationId: again.confirmationId })
   check('超时后重新签发可正确恢复', restored.ok === true && Object.keys(readMain(d).groups).length === 0)
+}
+
+// First ordinary save from a genuinely missing main must rotate the shared epoch before committing.
+section('A-3 first ordinary creation invalidates old recovery confirmation')
+{
+  const d = dir()
+  const s = storeAt(d)
+  const old = s.issueRecoveryConfirmation({ source: 'empty' })
+  check('空目录可取得清空确认（用于真正缺失的恢复）', old.ok === true)
+  const created = s.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  check('普通首次建档仍可成功', created.ok === true && created.changed === true && readMain(d).revision === 1)
+  unlinkSync(join(d, 'qq-group-overrides.json'))
+  const oldReplay = s.restore({ source: 'empty', confirmationId: old.confirmationId })
+  check('普通首次建档后再次丢失：之前的清空确认 409', oldReplay.ok === false && oldReplay.status === 409 && !readdirSync(d).includes('qq-group-overrides.json'))
+  const fresh = s.issueRecoveryConfirmation({ source: 'empty' })
+  const recovered = s.restore({ source: 'empty', confirmationId: fresh.confirmationId })
+  check('首次建档后丢失：重新确认可清空恢复', recovered.ok === true && Object.keys(readMain(d).groups).length === 0)
+}
+{
+  const d = dir()
+  const a = storeAt(d)
+  const firstA = a.saveChange(initialChange({ set: { quoteReplyEnabled: true } }))
+  check('双实例首次建档场景：A 初始保存成功', firstA.ok === true)
+  unlinkSync(join(d, 'qq-group-overrides.json'))
+  check('双实例首次建档场景：A 看到 memory-after-missing', a.readState().source === 'memory-after-missing')
+  const old = a.issueRecoveryConfirmation({ source: 'empty' })
+  const b = storeAt(d)
+  const firstB = b.saveChange({ groupId: '100000002', generation: '', revision: 0, set: { quietHoursEnabled: true, quietHours: ['22:00-07:00'] } })
+  check('B 以首次保存建立新的群配置', firstB.ok === true && Boolean(readMain(d).groups['100000002']) && !readdirSync(d).includes('qq-group-overrides.json.bak'))
+  unlinkSync(join(d, 'qq-group-overrides.json'))
+  const replay = a.restore({ source: 'empty', confirmationId: old.confirmationId })
+  check('B 首次建档后再次丢失（A 未轮询中间文件）：旧清空确认 409', replay.ok === false && replay.status === 409 &&
+    !readdirSync(d).includes('qq-group-overrides.json') && !readdirSync(d).includes('qq-group-overrides.json.bak'))
+  const fresh = a.issueRecoveryConfirmation({ source: 'empty' })
+  const recovered = a.restore({ source: 'empty', confirmationId: fresh.confirmationId })
+  check('双实例首次建档后丢失：重新签发确认可恢复', recovered.ok === true && Object.keys(readMain(d).groups).length === 0)
 }
 
 // ---------------------------------------------------------------- cleanup
